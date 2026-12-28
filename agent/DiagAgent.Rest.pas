@@ -28,7 +28,7 @@ function DiagExecuteAsync(ARequest: TCustomRESTRequest;
 implementation
 
 uses
-  System.TypInfo, System.Diagnostics,
+  System.Classes, System.TypInfo, System.Diagnostics,
   REST.Types, DiagAgent.Http;
 
 function MethodToStr(ARequest: TCustomRESTRequest): string;

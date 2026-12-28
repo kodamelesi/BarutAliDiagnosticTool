@@ -68,6 +68,18 @@ A panel left open stays open when F9 switches to the Debug Layout; once closed w
 
 If two Delphi instances are open, Backend and SQL entries go to the panel that was opened first.
 
+## Samples
+
+The `samples` folder has three small VCL programs for trying the panel without touching your own project. Open `samples/BarutAliDiagSamples.groupproj`, pick a sample, start it with F9 while the panel is open and press its buttons. They need nothing else: the database is SQLite in memory and the HTTP sample starts its own test API on 127.0.0.1.
+
+| Sample | Buttons | Where to look |
+|---|---|---|
+| `FreezeDemo` | Busy loop, Sleep, waiting for a thread, objects kept in a list, leaked GDI bitmaps, caught exceptions | Freezes and their code lines, CPU, Memory, the GDI counter, Errors, Measurements |
+| `SqlDemo` | Fast query with a parameter, N+1 queries, a slow query, a duplicate-key error, Edit/Post, 500 inserts in a transaction | SQL tab; the slow query is also a freeze |
+| `RestDemo` | Log in, GET, a slow GET on the main thread, 404, 500, connection refused, a request in the background | Backend tab; the password, the token and the Authorization header appear as `***` |
+
+`SqlDemo` uses the FireDAC agent the same way as described under [Agents](#agents); `RestDemo` calls `DiagExecute` / `DiagExecuteAsync`. The agent folder is on each sample's search path.
+
 ## Agents
 
 The Backend and SQL tabs are filled by agents added to the monitored program. Entries go only to the panel on the same computer. Nothing is sent while the panel is closed. In HTTP entries tokens, passwords, API keys, cookies and 6-digit 2FA codes are shown as `***`. Secret values that cannot be recognised by their field name and SQL parameters are not masked.

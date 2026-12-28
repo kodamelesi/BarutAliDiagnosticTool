@@ -69,6 +69,18 @@ Açık bırakılan panel, F9 ile Debug Layout'a geçince de açık kalır; X ile
 
 İki Delphi aynı anda açıksa Backend ve SQL kayıtları paneli önce açılana gider.
 
+## Örnek projeler
+
+`samples` klasöründe paneli kendi projene dokunmadan denemen için üç küçük VCL programı var. `samples/BarutAliDiagSamples.groupproj` dosyasını aç, bir örnek seç, panel açıkken F9 ile başlat ve düğmelerine bas. Başka bir şeye gerek yok: veritabanı bellekte çalışan SQLite, HTTP örneği de kendi test API'sini 127.0.0.1 üzerinde başlatıyor.
+
+| Örnek | Düğmeler | Nereye bakılır |
+|---|---|---|
+| `FreezeDemo` | Meşgul döngü, Sleep, bir iş parçacığını bekleme, listede tutulan nesneler, sızan GDI bitmap'leri, yakalanan istisnalar | Donmalar ve kod satırları, CPU, Bellek, GDI sayacı, Hatalar, Ölçümler |
+| `SqlDemo` | Parametreli hızlı sorgu, N+1 sorgular, yavaş sorgu, yinelenen anahtar hatası, Edit/Post, bir transaction içinde 500 insert | SQL sekmesi; yavaş sorgu aynı zamanda donma olarak görünür |
+| `RestDemo` | Giriş, GET, ana thread'de yavaş GET, 404, 500, bağlantı reddi, arka planda istek | Backend sekmesi; şifre, token ve Authorization başlığı `***` olarak görünür |
+
+`SqlDemo`, FireDAC ajanını [Ajanlar](#ajanlar) bölümünde anlatıldığı gibi kullanır; `RestDemo` ise `DiagExecute` / `DiagExecuteAsync` çağırır. Ajan klasörü her örneğin search path'inde tanımlı.
+
 ## Ajanlar
 
 Backend ve SQL sekmeleri, izlenen programa eklenen ajanlarla dolar. Kayıtlar yalnızca bu bilgisayardaki panele gider. Panel kapalıyken bir şey gönderilmez. HTTP kayıtlarında token, şifre, API anahtarı, çerez ve 6 haneli 2FA kodu `***` olarak gösterilir. Alan adından anlaşılmayan gizli değerler ve SQL parametreleri maskelenmez.

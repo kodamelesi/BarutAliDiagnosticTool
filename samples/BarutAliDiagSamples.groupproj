@@ -1,0 +1,69 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{B106FEB6-BB08-4428-A02C-255D0EA31A64}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="FreezeDemo\FreezeDemo.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="SqlDemo\SqlDemo.dproj">
+            <Dependencies/>
+        </Projects>
+        <Projects Include="RestDemo\RestDemo.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="FreezeDemo">
+        <MSBuild Projects="FreezeDemo\FreezeDemo.dproj"/>
+    </Target>
+    <Target Name="FreezeDemoClean">
+        <MSBuild Projects="FreezeDemo\FreezeDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="FreezeDemoMake">
+        <MSBuild Projects="FreezeDemo\FreezeDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="SqlDemo">
+        <MSBuild Projects="SqlDemo\SqlDemo.dproj"/>
+    </Target>
+    <Target Name="SqlDemoClean">
+        <MSBuild Projects="SqlDemo\SqlDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="SqlDemoMake">
+        <MSBuild Projects="SqlDemo\SqlDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="RestDemo">
+        <MSBuild Projects="RestDemo\RestDemo.dproj"/>
+    </Target>
+    <Target Name="RestDemoClean">
+        <MSBuild Projects="RestDemo\RestDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="RestDemoMake">
+        <MSBuild Projects="RestDemo\RestDemo.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="ALLBUILD">
+        <CallTarget Targets="FreezeDemo;SqlDemo;RestDemo"/>
+    </Target>
+    <Target Name="ALLCLEAN">
+        <CallTarget Targets="FreezeDemoClean;SqlDemoClean;RestDemoClean"/>
+    </Target>
+    <Target Name="ALLMAKE">
+        <CallTarget Targets="FreezeDemoMake;SqlDemoMake;RestDemoMake"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="ALLBUILD"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="ALLCLEAN"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="ALLMAKE"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>
