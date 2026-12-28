@@ -27,9 +27,11 @@ $Files = @(
     'README.md', 'README.tr.md', 'LICENSE'
 )
 $Files += Get-ChildItem $Root -Filter 'BarutAliDiag.*.pas' | ForEach-Object { $_.Name }
+$BuildOutput = '*.dcu', '*.bpl', '*.dcp', '*.bpi', '*.lib', '*.map', '*.drc', '*.rsm', '*.identcache', '*.local', '*.~*'
 $Files += Get-ChildItem $Root -Filter 'BarutAliDiag.*.dfm' | ForEach-Object { $_.Name }
 foreach ($dir in 'agent', 'icons', 'icons\buttons', 'report', 'docs\screenshots\en', 'docs\screenshots\tr') {
-    $Files += Get-ChildItem (Join-Path $Root $dir) -File | ForEach-Object { "$dir\$($_.Name)" }
+    # Build output left in a folder (e.g. agent .dcu files from a test program) is not shipped
+    $Files += Get-ChildItem (Join-Path $Root $dir) -File | Where-Object { $n = $_.Name; -not ($BuildOutput | Where-Object { $n -like $_ }) } | ForEach-Object { "$dir\$($_.Name)" }
 }
 foreach ($f in $Files) {
     if (-not (Test-Path (Join-Path $Root $f))) { throw "Missing file: $f" }
