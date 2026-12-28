@@ -1,0 +1,3257 @@
+﻿unit BarutAliDiag.Form;
+
+{ Dockable tanilama paneli:
+  - Skia ile cizilen canli CPU/bellek grafigi (1 sn orneklama)
+  - GDI, USER, handle ve thread sayaclari (kaynak sizintisi takibi)
+  - olcum: iki an arasindaki bellek/kaynak/HTTP farki; secilen iki olcum karsilastirilir
+  - HTML rapor
+  - debugger olay listesi
+  - Backend sekmesi: DiagAgent'tan pipe ile gelen HTTP istek/yanit kayitlari
+  - SQL sekmesi: UniDAC, FireDAC, ADO ve yerel API ajanindan gelen sorgular; yavas ve art arda
+    tekrarlanan sorgular isaretlenir
+  - donma: program secilen sureden uzun yanit vermezse olay ve grafik isareti;
+    olay secilince o sirada calisan kod satirlari
+  - Hatalar sekmesi: debugger'in durdugu exception'lar, kod satiri ve yigin
+  - Bellek sekmesi: bellekteki nesnelerin sinif bazinda sayimi; sayimlar arasinda
+    surekli artan siniflar isaretlenir }
+
+interface
+
+uses
+  Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
+  System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
+  Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, DockForm, ToolsAPI,
+  BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
+  BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer;
+
+type
+  { Donma sirasinda olanlar }
+  TFreezeFacts = record
+    Cpu: Integer;         // yuzde; < 0: bilinmiyor
+    Closed: Boolean;      // yanit vermeden kapandi
+    HttpCount, HttpMs: Integer;
+    Http: string;         // en uzun istek
+    SqlCount, SqlMs: Integer;
+    Sql: string;          // en uzun sorgu, degerleri maskeli
+    function State: string;
+  end;
+
+  TEventEntry = record
+    Id: Integer;
+    TimeStr: string;
+    Event: string;
+    Detail: string;
+    Ms: Integer;          // donma suresi
+    Lines: THotLines;     // donma sirasinda calisan satirlar
+    Facts: TFreezeFacts;
+  end;
+
+  { Olcum baslangicindaki durum }
+  TMeasureStart = record
+    Active: Boolean;
+    No: Integer;
+    Tick: UInt64;
+    ExeName: string;
+    Sample: TProcSample;
+    HttpCount: Integer;
+    HttpErrors: Integer;
+    HttpMs: Int64;
+    SqlCount: Integer;
+    SqlErrors: Integer;
+    SqlMs: Double;
+    FreezeCount: Integer;
+    FreezeMs: Int64;
+    CpuSum: Double;
+    CpuCount: Integer;
+    PeakMB: Single;
+  end;
+
+  TBackendEntry = class
+  public
+    TimeStr: string;
+    Tick: UInt64;       // panele ulastigi an
+    Arrived: TDateTime;
+    Method: string;
+    Url: string;
+    Status: Integer;
+    DurationMs: Integer;
+    RequestBody: string;
+    ResponseBody: string;
+    Error: string;
+    function EndMs: Int64;  // TimeStr'den, cizelge icin
+    function IsError: Boolean;
+    function IsSlow: Boolean;
+    function Matches(const AText: string): Boolean;
+  end;
+
+  TSqlEntry = class
+  public
+    TimeStr: string;
+    Tick: UInt64;       // panele ulastigi an
+    Source: string;
+    Sql: string;
+    Params: string;
+    DurationMs: Double; // < 0: bilinmiyor
+    Rows: Integer;      // < 0: bilinmiyor
+    RepeatNo: Integer;  // art arda kacinci calisma
+    Error: string;
+    function IsError: Boolean;
+    function IsSlow: Boolean;
+    function IsRepeated: Boolean;
+    function Matches(const AText: string): Boolean;
+  end;
+
+  { Ayni yerden gelen ayni hata tek satirda sayilir }
+  TErrorEntry = class
+  public
+    LastTime: string;
+    Count: Integer;
+    Error: TCaughtError;
+    function Matches(const AText: string): Boolean;
+  end;
+
+  { Ayni kaliptaki sorgunun son calismasi }
+  TSqlRepeat = record
+    Count: Integer;
+    LastTick: UInt64;
+  end;
+
+  TStall = record
+    StartTick: UInt64;
+    EndTick: UInt64;
+  end;
+
+  TBarutAliDiagToolForm = class(TDockableForm)
+    pnlHeader: TPanel;
+    lblStatus: TLabel;
+    btnReport: TButton;
+    dlgReport: TSaveDialog;
+    pnlTools: TPanel;
+    btnMark: TButton;
+    btnPause: TButton;
+    btnClear: TButton;
+    pnlGraphs: TPanel;
+    splGraphs: TSplitter;
+    pnlFilter: TPanel;
+    edFilter: TEdit;
+    chkIssues: TCheckBox;
+    cbFreeze: TComboBox;
+    pcTabs: TPageControl;
+    tsEvents: TTabSheet;
+    lvEvents: TListView;
+    splHot: TSplitter;
+    lvHot: TListView;
+    tsBackend: TTabSheet;
+    lvBackend: TListView;
+    splDetail: TSplitter;
+    mmDetail: TMemo;
+    tsTimeline: TTabSheet;
+    sbTimeline: TScrollBar;
+    tsSql: TTabSheet;
+    lvSql: TListView;
+    splSql: TSplitter;
+    mmSql: TMemo;
+    tsErrors: TTabSheet;
+    lvErrors: TListView;
+    splErrors: TSplitter;
+    mmErrors: TMemo;
+    tsHeap: TTabSheet;
+    pnlHeap: TPanel;
+    btnHeap: TButton;
+    btnHeapReset: TButton;
+    lblHeap: TLabel;
+    lvHeap: TListView;
+    tsMeasure: TTabSheet;
+    lvMeasure: TListView;
+    splCompare: TSplitter;
+    lvCompare: TListView;
+    procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
+    procedure lvBackendSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure lvBackendCustomDrawItem(Sender: TCustomListView;
+      Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure lvSqlSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure lvSqlCustomDrawItem(Sender: TCustomListView;
+      Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure lvErrorsSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure lvErrorsDblClick(Sender: TObject);
+    procedure pnlGraphsResize(Sender: TObject);
+    procedure pnlToolsResize(Sender: TObject);
+    procedure btnMarkClick(Sender: TObject);
+    procedure btnPauseClick(Sender: TObject);
+    procedure btnClearClick(Sender: TObject);
+    procedure FilterChanged(Sender: TObject);
+    procedure pcTabsChange(Sender: TObject);
+    procedure cbFreezeChange(Sender: TObject);
+    procedure lvEventsSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure lvEventsDblClick(Sender: TObject);
+    procedure lvHotDblClick(Sender: TObject);
+    procedure lvMeasureSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure lvCompareCustomDrawItem(Sender: TCustomListView;
+      Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure btnReportClick(Sender: TObject);
+    procedure btnHeapClick(Sender: TObject);
+    procedure btnHeapResetClick(Sender: TObject);
+    procedure lvHeapColumnClick(Sender: TObject; Column: TListColumn);
+    procedure lvHeapCustomDrawItem(Sender: TCustomListView;
+      Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure lvHeapDblClick(Sender: TObject);
+  private
+    FSampler: TProcessSampler;
+    FReportExe: string;         // son izlenen program
+    FCpuGraph: TDiagGraph;
+    FMemGraph: TDiagGraph;
+    FTiles: TDiagTiles;
+    FLegend: TDiagLegend;
+    FTimeline: TDiagTimeline;
+    FTimelineDirty: Boolean;    // yeni istek var, cizelge gorununce yenilenir
+    FTimer: TTimer;
+    FThemeNotifierIndex: Integer;
+    FListBack: TColor;
+    FIcons: TComponent;         // TButtonIcons
+    FBackend: TObjectList<TBackendEntry>; // en yeni sonda
+    FEvents: TList<TEventEntry>;          // en yeni sonda
+    FSql: TObjectList<TSqlEntry>;         // en yeni sonda
+    FSqlRepeats: TDictionary<string, TSqlRepeat>;
+    FPaused: Boolean;
+    FLast: TProcSample;
+    FHaveLast: Boolean;
+    FMeasure: TMeasureStart;
+    FMeasureNo: Integer;
+    FMeasures: TList<TMeasureResult>;  // en yeni sonda; listede en ustte
+    FCompare: TArray<TCompareLine>;
+    FHttpCount: Integer;
+    FHttpErrors: Integer;
+    FHttpMs: Int64;
+    FSqlCount: Integer;
+    FSqlErrors: Integer;
+    FSqlMs: Double;
+    FPipeServer: TDiagPipeServer;
+    FLastFailedPid: Cardinal;
+    FFreeze: TFreezeWatcher;
+    FFreezeTimer: TTimer;
+    FFreezes: TList<TFreeze>;   // raporlanmayi bekleyenler
+    FFreezeCount: Integer;
+    FFreezeMs: Int64;
+    FFreezeLimit: Integer;
+    FHotspots: THotspots;
+    FHotJobs: TObjectList<THotJob>; // satirlari aranan donmalar
+    FHotEvent: Integer;         // satirlari gosterilen olay; 0: yok
+    FEventId: Integer;
+    FStalls: TArray<TStall>;    // Delphi'nin kendisinin takildigi son araliklar
+    FLastPoll: UInt64;
+    FLastStop: UInt64;          // debugger'in programi en son durdurdugu an
+    FFreezeShown: Boolean;      // durum satirinda 'yanit vermiyor' yaziyor
+    FCatcher: TErrorCatcher;
+    FErrors: TObjectList<TErrorEntry>; // son gorulen sonda
+    FHeapJob: THeapCounter;     // suren sayim
+    FHeapCounts: TArray<THeapCount>;
+    FHeapRows: TArray<THeapRow>;
+    FHeapSort: Integer;         // tiklanan sutun; -1: surekli artanlar basta
+    procedure CheckHeap;
+    procedure ClearHeap;
+    procedure UpdateHeapButton;
+    procedure ShowHeap;
+    procedure SetHeapText(const AText: string);
+    function HeapRowOf(AItem: TListItem; out ARow: THeapRow): Boolean;
+    procedure OpenClass(const AUnit, AClass: string);
+    procedure AddError(const AError: TCaughtError);
+    procedure RebuildErrors;
+    procedure MarkIssue(AError: Boolean; const AText: string);
+    procedure FreezeTick(Sender: TObject);
+    procedure ReportFreezes(AAll: Boolean);
+    function FreezeDetail(const AFreeze: TFreeze; out AFacts: TFreezeFacts): string;
+    procedure ResolveJobs(AAll: Boolean);
+    procedure SetEventLines(AEventId: Integer; const ALines: THotLines);
+    function StallMs(const AFreeze: TFreeze): Integer;
+    procedure SetFreezeLimit(AValue: Integer);
+    procedure UpdateLegendHint;
+    procedure BuildIcons;
+    procedure UpdatePauseButton;
+    function Requests(const AFilter: string): TArray<TDiagRequest>;
+    function FindEvent(AId: Integer): Integer;
+    procedure ShowHotLines(AEventId: Integer);
+    procedure OpenSource(const AFileName: string; ALine: Integer);
+    procedure StopFreezeWatch;
+    procedure ShowWatching;
+    procedure lvEventsCustomDrawItem(Sender: TCustomListView; Item: TListItem;
+      State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure TimerTick(Sender: TObject);
+    procedure TryAttachCurrentProcess;
+    procedure HandlePipeLine(const ALine: string);
+    procedure AddBackendEntry(AEntry: TBackendEntry);
+    procedure AddSqlEntry(AEntry: TSqlEntry);
+    procedure MarkRow(Sender: TCustomListView; AError, AWarning: Boolean);
+    function TakeSample(ADraw: Boolean): Boolean;
+    procedure StartMeasure;
+    procedure FinishMeasure(AProcessEnded: Boolean);
+    procedure UpdateMeasureButton;
+    function SelectedMeasures(out ABefore, AAfter: TMeasureResult): Boolean;
+    procedure ShowCompare;
+    function EventVisible(const AEntry: TEventEntry): Boolean;
+    function BackendVisible(AEntry: TBackendEntry): Boolean;
+    procedure ShowEvent(const AEntry: TEventEntry);
+    procedure ShowBackendEntry(AEntry: TBackendEntry);
+    procedure RefreshTimeline;
+    procedure TimelineOpen(Sender: TObject);
+    function SqlVisible(AEntry: TSqlEntry): Boolean;
+    procedure ShowSqlEntry(AEntry: TSqlEntry);
+    procedure RebuildLists;
+  protected
+    procedure DoClose(var Action: TCloseAction); override;
+    procedure ChangeScale(M, D: Integer; isDpiChange: Boolean); override;
+  public
+    { IDE duzen degistirirken alt pencerelere WM_SETREDRAW 0 gonderip geri
+      acmayabiliyor; panel bos gorunur. Durum varsa cizimi yeniden acar. }
+    procedure RepairDrawing;
+    { IDE'nin aktif temasini panele ve grafiklere uygular. }
+    procedure ApplyIDETheme;
+    procedure AttachProcess(APid: Cardinal);
+    procedure DetachProcess(APid: Cardinal);
+    { Paneldeki kayitlardan HTML rapor yazar }
+    procedure SaveReport(const AFileName: string);
+    procedure AddEvent(const AEvent, ADetail: string; AMs: Integer = 0);
+    { Program debugger'da duruyorsa ani kaydeder }
+    procedure CheckDebuggerStop;
+    { Debugger bir exception'da durduysa Hatalar'a yazar }
+    procedure CheckError;
+  end;
+
+var
+  BarutAliDiagToolForm: TBarutAliDiagToolForm = nil;
+
+const
+  { Formun Name'i ve IDE pencere duzenlerindeki (.dst) adi }
+  DIAG_FORM_NAME = 'BarutAliDiagTool';
+
+{ Paneli olusturur (gerekiyorsa) ve one getirir. }
+procedure ShowBarutAliDiagToolForm;
+
+{ F9'da ve surec bitince IDE pencere duzenini degistirir; panel o duzende kayitli
+  degilse gizlenir. Kullanici paneli acmis ve kapatmamissa kisa sure sonra geri
+  getirir. Tercih IDE yeniden baslasa da hatirlanir. }
+procedure KeepPanelOpen;
+procedure StopKeepPanelOpen;
+
+{ Surecin PID'i; surec henuz hazir degilse 0. 32 bit IDE, ProcessCreated
+  sirasinda OSProcessId icin 'Debug process not initialized' hatasi verir ve
+  bu hata disari cikarsa debug yarida kalir. }
+function SafeProcessId(const AProcess: IOTAProcess): Cardinal;
+
+implementation
+
+{$R *.dfm}
+
+uses
+  System.JSON, System.Win.Registry, System.StrUtils, System.Math, System.UITypes, DeskUtil,
+  System.RegularExpressions, System.Generics.Defaults, System.IOUtils, Vcl.Themes, Winapi.ShellAPI, System.DateUtils, BarutAliDiag.Report, BarutAliDiag.Icons,
+  BarutAliDiag.PcInfo, BarutAliDiag.Lang;
+
+const
+  MAX_ROWS = 500;
+  SLOW_REQUEST_MS = 1000;
+  SLOW_SQL_MS = 500;
+  MAX_HEAP_COUNTS = 20;
+  REPEAT_LIMIT = 5;        // ayni sorgu art arda bu kadar calisirsa uyar
+  REPEAT_WINDOW_MS = 1000; // iki calisma arasi en cok
+  FREEZE_LIMITS: array[0..2] of Integer = (250, 500, FREEZE_MS); // cbFreeze sirasi
+  CPU_COLOR = TAlphaColor($FF35C26B);
+  MEM_COLOR = TAlphaColor($FF3E9BF0);
+
+{ Event names, in the active language }
+function EVENT_FREEZE: string;
+begin
+  Result := Tx('Freeze');
+end;
+
+function EVENT_ERROR: string;
+begin
+  Result := Tx('Error');
+end;
+
+function EVENT_REPEAT: string;
+begin
+  Result := Tx('Repeated query');
+end;
+
+{ TBackendEntry }
+
+{ Istegin bittigi an. Ajan yalniz saati yollar, gun panele ulastigi andan gelir }
+function TBackendEntry.EndMs: Int64;
+var
+  P: TArray<string>;
+  T: TDateTime;
+begin
+  Result := DateTimeToMilliseconds(Arrived);
+  P := TimeStr.Split([':', '.']);
+  if (Length(P) <> 4) or not TryEncodeTime(StrToIntDef(P[0], 99),
+     StrToIntDef(P[1], 99), StrToIntDef(P[2], 99), StrToIntDef(P[3], 9999), T) then
+    Exit;
+  T := DateOf(Arrived) + T;
+  if T - Arrived > 0.5 then // gece yarisindan once bitti, sonra ulasti
+    T := T - 1;
+  Result := DateTimeToMilliseconds(T);
+end;
+
+function TBackendEntry.IsError: Boolean;
+begin
+  Result := (Error <> '') or (Status >= 400);
+end;
+
+function TBackendEntry.IsSlow: Boolean;
+begin
+  Result := DurationMs >= SLOW_REQUEST_MS;
+end;
+
+function TBackendEntry.Matches(const AText: string): Boolean;
+begin
+  Result := (AText = '') or ContainsText(Method + ' ' + Url + ' ' +
+    IntToStr(Status), AText) or ContainsText(Error, AText) or
+    ContainsText(RequestBody, AText) or ContainsText(ResponseBody, AText);
+end;
+
+{ TSqlEntry }
+
+function TSqlEntry.IsError: Boolean;
+begin
+  Result := Error <> '';
+end;
+
+function TSqlEntry.IsSlow: Boolean;
+begin
+  Result := DurationMs >= SLOW_SQL_MS;
+end;
+
+function TSqlEntry.IsRepeated: Boolean;
+begin
+  Result := RepeatNo >= REPEAT_LIMIT;
+end;
+
+function TSqlEntry.Matches(const AText: string): Boolean;
+begin
+  Result := (AText = '') or ContainsText(Sql, AText) or
+    ContainsText(Params, AText) or ContainsText(Source, AText) or
+    ContainsText(Error, AText);
+end;
+
+{ TErrorEntry }
+
+function TErrorEntry.Matches(const AText: string): Boolean;
+var
+  F: TStackFrame;
+begin
+  Result := (AText = '') or ContainsText(Error.ErrorClass, AText) or
+    ContainsText(Error.Message, AText);
+  if not Result then
+    for F in Error.Frames do
+      if ContainsText(F.Name, AText) or
+         ContainsText(ExtractFileName(F.FileName), AText) then
+        Exit(True);
+end;
+
+{ Metindeki adreslerin '?' ve sonrasini atar }
+function FreezeText(AMs: Integer): string;
+begin
+  if AMs < 1000 then
+    Result := Format('%d ms', [AMs])
+  else
+    Result := Format(Tx('%.1f s'), [AMs / 1000]);
+end;
+
+function TFreezeFacts.State: string;
+begin
+  if Closed then
+    Result := Tx('closed without responding')
+  else if Cpu >= 60 then
+    Result := Tx('program was busy')
+  else if Cpu >= 25 then
+    Result := Tx('both busy and waiting')
+  else if Cpu >= 0 then
+    Result := Tx('program was waiting')
+  else
+    Result := '';
+end;
+
+function StripUrlQuery(const AText: string): string;
+begin
+  Result := TRegEx.Replace(AText, '(https?://[^\s?]+)\?\S*', '$1', [roIgnoreCase]);
+end;
+
+{ Sorguyu tek satira indirir. ALiterals False ise metin ve sayi sabitleri '?'
+  olur; boylece yalniz degeri degisen sorgular ayni sayilir. }
+function FlatSql(const ASql: string; ALiterals: Boolean): string;
+var
+  i, L: Integer;
+  SB: TStringBuilder;
+  C: Char;
+
+  function LastChar: Char;
+  begin
+    if SB.Length = 0 then
+      Result := #0
+    else
+      Result := SB.Chars[SB.Length - 1];
+  end;
+
+begin
+  SB := TStringBuilder.Create(Length(ASql));
+  try
+    i := 1;
+    L := Length(ASql);
+    while i <= L do
+    begin
+      C := ASql[i];
+      if C <= ' ' then
+      begin
+        if (SB.Length > 0) and (LastChar <> ' ') then
+          SB.Append(' ');
+        Inc(i);
+      end
+      else if not ALiterals and (C = '''') then
+      begin
+        Inc(i);
+        while (i <= L) and (ASql[i] <> '''') do
+          Inc(i);
+        Inc(i);
+        SB.Append('?');
+      end
+      else if not ALiterals and CharInSet(C, ['0'..'9']) and
+        not CharInSet(LastChar, ['A'..'Z', 'a'..'z', '_', '@', '0'..'9']) then
+      begin
+        while (i <= L) and CharInSet(ASql[i], ['0'..'9', '.']) do
+          Inc(i);
+        SB.Append('?');
+      end
+      else
+      begin
+        SB.Append(C);
+        Inc(i);
+      end;
+    end;
+    Result := Trim(SB.ToString);
+  finally
+    SB.Free;
+  end;
+end;
+
+type
+  { IDE temasi degistiginde paneli gunceller. }
+  TDiagThemeNotifier = class(TNotifierObject, IOTANotifier,
+    INTAIDEThemingServicesNotifier)
+  public
+    procedure ChangingTheme;
+    procedure ChangedTheme;
+  end;
+
+procedure TDiagThemeNotifier.ChangingTheme;
+begin
+end;
+
+procedure TDiagThemeNotifier.ChangedTheme;
+begin
+  if BarutAliDiagToolForm <> nil then
+    BarutAliDiagToolForm.ApplyIDETheme;
+end;
+
+function SafeProcessId(const AProcess: IOTAProcess): Cardinal;
+begin
+  Result := 0;
+  if AProcess <> nil then
+    try
+      Result := AProcess.OSProcessId;
+    except
+      Result := 0; // panelin zamanlayicisi yeniden dener
+    end;
+end;
+
+type
+  TPanelKeeper = class
+  private
+    FTimer: TTimer;
+    FTicksLeft: Integer;
+    FForced: Boolean;
+    procedure Tick(Sender: TObject);
+    procedure EnsureVisible;
+  public
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+var
+  GKeeper: TPanelKeeper = nil;
+
+function SettingsKey: string;
+begin
+  Result := (BorlandIDEServices as IOTAServices).GetBaseRegistryKey +
+    '\BarutAliDiagTool';
+end;
+
+function PanelWanted: Boolean;
+var
+  R: TRegistry;
+begin
+  Result := False;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists('Open') then
+      Result := R.ReadInteger('Open') <> 0;
+  finally
+    R.Free;
+  end;
+end;
+
+procedure SetPanelWanted(AValue: Boolean);
+var
+  R: TRegistry;
+begin
+  R := TRegistry.Create;
+  try
+    if R.OpenKey(SettingsKey, True) then
+      R.WriteInteger('Open', Ord(AValue));
+  finally
+    R.Free;
+  end;
+end;
+
+function SavedFreezeLimit: Integer;
+var
+  R: TRegistry;
+begin
+  Result := FREEZE_MS;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists('FreezeMs') then
+      Result := R.ReadInteger('FreezeMs');
+  finally
+    R.Free;
+  end;
+  if not MatchStr(IntToStr(Result), ['250', '500']) then
+    Result := FREEZE_MS;
+end;
+
+procedure SaveFreezeLimit(AValue: Integer);
+var
+  R: TRegistry;
+begin
+  R := TRegistry.Create;
+  try
+    if R.OpenKey(SettingsKey, True) then
+      R.WriteInteger('FreezeMs', AValue);
+  finally
+    R.Free;
+  end;
+end;
+
+constructor TPanelKeeper.Create;
+begin
+  inherited;
+  FTimer := TTimer.Create(nil);
+  FTimer.Enabled := False;
+  FTimer.Interval := 800; // duzen degisimi bitsin
+  FTimer.OnTimer := Tick;
+end;
+
+destructor TPanelKeeper.Destroy;
+begin
+  FTimer.Free;
+  inherited;
+end;
+
+{ Buyuk projede duzen degisimi surec olayindan sonraya kalabilir; bu yuzden
+  birkac kez bakilir. Panel en fazla bir kez one getirilir ki kullanicinin
+  sectigi sekme elinden alinmasin. }
+procedure TPanelKeeper.Tick(Sender: TObject);
+begin
+  Dec(FTicksLeft);
+  if FTicksLeft <= 0 then
+    FTimer.Enabled := False;
+  EnsureVisible;
+  if BarutAliDiagToolForm <> nil then
+    BarutAliDiagToolForm.RepairDrawing;
+end;
+
+procedure TPanelKeeper.EnsureVisible;
+begin
+  if FForced or Application.Terminated then
+    Exit;
+  try
+    if not PanelWanted then
+      Exit;
+    if BarutAliDiagToolForm = nil then
+      TBarutAliDiagToolForm.Create(Application);
+    if BarutAliDiagToolForm.HandleAllocated and
+       IsWindowVisible(BarutAliDiagToolForm.Handle) then
+      Exit;
+    FForced := True;
+    // odak calisan programda kalsin diye FocusWindow cagrilmaz
+    if BarutAliDiagToolForm.Floating then
+      BarutAliDiagToolForm.Visible := True
+    else
+      BarutAliDiagToolForm.ForceShow;
+  except
+    // panel gosterilemezse debug etkilenmemeli
+  end;
+end;
+
+procedure KeepPanelOpen;
+begin
+  if GKeeper = nil then
+    GKeeper := TPanelKeeper.Create;
+  GKeeper.FTicksLeft := 5;
+  GKeeper.FForced := False;
+  GKeeper.FTimer.Enabled := False;
+  GKeeper.FTimer.Enabled := True;
+end;
+
+procedure StopKeepPanelOpen;
+begin
+  FreeAndNil(GKeeper);
+end;
+
+{ Kullanici kapatti (X). Duzen degisimi ve IDE kapanisi buraya gelmez. }
+procedure TBarutAliDiagToolForm.DoClose(var Action: TCloseAction);
+begin
+  inherited;
+  if (Action <> caNone) and not Application.Terminated then
+    SetPanelWanted(False);
+end;
+
+procedure ShowBarutAliDiagToolForm;
+begin
+  SetPanelWanted(True);
+  if BarutAliDiagToolForm = nil then
+    TBarutAliDiagToolForm.Create(Application);
+  if BarutAliDiagToolForm.Floating then
+  begin
+    BarutAliDiagToolForm.Show;
+    BarutAliDiagToolForm.BringToFront;
+  end
+  else
+  begin
+    BarutAliDiagToolForm.ForceShow;
+    FocusWindow(BarutAliDiagToolForm);
+  end;
+  BarutAliDiagToolForm.RepairDrawing;
+end;
+
+procedure TBarutAliDiagToolForm.RepairDrawing;
+var
+  I: Integer;
+  C: TWinControl;
+  Broken: Boolean;
+begin
+  if not HandleAllocated or not IsWindowVisible(Handle) then
+    Exit;
+  Broken := False;
+  for I := 0 to ControlCount - 1 do
+    if Controls[I] is TWinControl then
+    begin
+      C := TWinControl(Controls[I]);
+      if C.Showing and C.HandleAllocated and
+         (GetWindowLong(C.Handle, GWL_STYLE) and WS_VISIBLE = 0) then
+        Broken := True;
+    end;
+  if not Broken then
+    Exit;
+  // sekme kontrolu WS_VISIBLE'i kaybetmez ama cizimi yine kapali kalir: hepsine
+  for I := 0 to ControlCount - 1 do
+    if Controls[I] is TWinControl then
+    begin
+      C := TWinControl(Controls[I]);
+      while C.IsDrawingLocked do
+        C.UnlockDrawing;
+      if C.Showing and C.HandleAllocated then
+        SendMessage(C.Handle, WM_SETREDRAW, WPARAM(True), 0);
+    end;
+  RedrawWindow(Handle, nil, 0, RDW_ERASE or RDW_FRAME or RDW_INVALIDATE or
+    RDW_ALLCHILDREN);
+end;
+
+procedure TBarutAliDiagToolForm.FormCreate(Sender: TObject);
+begin
+  BarutAliDiagToolForm := Self;
+  TranslateComponents(Self);
+  DeskSection := Name; // duzen kaydi, alan ve sinif kaydiyla ayni ad olmali
+  AutoSave := True;
+  SaveStateNecessary := True;
+
+  FSampler := TProcessSampler.Create;
+  FBackend := TObjectList<TBackendEntry>.Create(True);
+  FEvents := TList<TEventEntry>.Create;
+  FSql := TObjectList<TSqlEntry>.Create(True);
+  FSqlRepeats := TDictionary<string, TSqlRepeat>.Create;
+
+  FCpuGraph := TDiagGraph.Create(Self);
+  FCpuGraph.Parent := pnlGraphs;
+  FCpuGraph.Title := 'CPU';
+  FCpuGraph.UnitText := '%';
+  FCpuGraph.MinScale := 10;
+  FCpuGraph.MaxScale := 100;
+  FCpuGraph.LineColor := CPU_COLOR;
+
+  FMemGraph := TDiagGraph.Create(Self);
+  FMemGraph.Parent := pnlGraphs;
+  FMemGraph.Title := Tx('Memory');
+  FMemGraph.UnitText := 'MB';
+  FMemGraph.MinScale := 5;
+  FMemGraph.LineColor := MEM_COLOR;
+
+  FTiles := TDiagTiles.Create(Self);
+  FTiles.Parent := pnlGraphs;
+  FTiles.AddTile('GDI', TAlphaColor($FFB07CF2), 10000);
+  FTiles.AddTile('USER', TAlphaColor($FFF07CB0), 10000);
+  FTiles.AddTile('Handle', TAlphaColor($FF3CC8C8));
+  FTiles.AddTile('Thread', TAlphaColor($FFF0A050));
+  FLegend := TDiagLegend.Create(Self);
+  FLegend.Parent := pnlGraphs;
+  FLegend.ShowHint := True;
+  FTimeline := TDiagTimeline.Create(Self);
+  FTimeline.Parent := tsTimeline;
+  FTimeline.Align := alClient;
+  FTimeline.ScrollBar := sbTimeline;
+  FTimeline.OnOpen := TimelineOpen;
+  pnlGraphsResize(nil);
+
+  FMeasures := TList<TMeasureResult>.Create;
+  ShowCompare;
+
+  FTimer := TTimer.Create(Self);
+  FTimer.Interval := 1000;
+  FTimer.OnTimer := TimerTick;
+
+  FFreezes := TList<TFreeze>.Create;
+  FErrors := TObjectList<TErrorEntry>.Create(True);
+  FCatcher := TErrorCatcher.Create;
+  FHotspots := THotspots.Create;
+  FHotJobs := TObjectList<THotJob>.Create(True);
+  FHeapSort := -1;
+  ClearHeap;
+  SetFreezeLimit(SavedFreezeLimit);
+  ShowHotLines(0);
+  FFreezeTimer := TTimer.Create(Self);
+  FFreezeTimer.Interval := 100;
+  FFreezeTimer.OnTimer := FreezeTick;
+  lvEvents.OnCustomDrawItem := lvEventsCustomDrawItem;
+
+  lblStatus.Caption := Tx('No process monitored — start debugging.');
+  pcTabs.ActivePage := tsEvents;
+  pcTabsChange(nil);
+
+  FThemeNotifierIndex := -1;
+  FListBack := clWindow;
+  FIcons := TButtonIcons.Create(Self);
+  BuildIcons;
+  TButtonIcons(FIcons).Assign(btnClear, biClear);
+  TButtonIcons(FIcons).Assign(btnReport, biReport);
+  TButtonIcons(FIcons).Assign(btnHeap, biCount);
+  TButtonIcons(FIcons).Assign(btnHeapReset, biReset);
+  UpdatePauseButton;
+  UpdateMeasureButton;
+  ApplyIDETheme;
+  begin
+    var ThemeSvc: IOTAIDEThemingServices;
+    if Supports(BorlandIDEServices, IOTAIDEThemingServices, ThemeSvc) then
+      FThemeNotifierIndex := ThemeSvc.AddNotifier(TDiagThemeNotifier.Create);
+  end;
+
+  FPipeServer := TDiagPipeServer.Create(
+    procedure(ALine: string)
+    begin
+      HandlePipeLine(ALine);
+    end);
+
+  TryAttachCurrentProcess;
+end;
+
+procedure TBarutAliDiagToolForm.FormDestroy(Sender: TObject);
+var
+  ThemeSvc: IOTAIDEThemingServices;
+begin
+  FreeAndNil(FPipeServer);
+  if (FThemeNotifierIndex >= 0) and
+     Supports(BorlandIDEServices, IOTAIDEThemingServices, ThemeSvc) then
+    ThemeSvc.RemoveNotifier(FThemeNotifierIndex);
+  SaveStateNecessary := True;
+  FTimer.Enabled := False;
+  FFreezeTimer.Enabled := False;
+  StopFreezeWatch;
+  FreeAndNil(FHeapJob);
+  FreeAndNil(FFreezes);
+  FreeAndNil(FCatcher);
+  FreeAndNil(FHotJobs);
+  FreeAndNil(FHotspots);
+  FreeAndNil(FErrors);
+  FreeAndNil(FSampler);
+  FreeAndNil(FBackend);
+  FreeAndNil(FEvents);
+  FreeAndNil(FSql);
+  FreeAndNil(FSqlRepeats);
+  FreeAndNil(FMeasures);
+  BarutAliDiagToolForm := nil;
+end;
+
+{ Formun ve kendi stil adi olan alt kontrollerin stilini degistirir; stil adi
+  bos olanlar ustundekinin stilini kullanir. }
+procedure UseStyle(AControl: TControl; const AName: string);
+var
+  I: Integer;
+begin
+  if (AControl is TCustomForm) or (AControl.StyleName <> '') then
+    AControl.StyleName := AName;
+  if AControl is TWinControl then
+    for I := 0 to TWinControl(AControl).ControlCount - 1 do
+      UseStyle(TWinControl(AControl).Controls[I], AName);
+end;
+
+procedure TBarutAliDiagToolForm.ApplyIDETheme;
+var
+  ThemeSvc: IOTAIDEThemingServices;
+  Style: TCustomStyleServices;
+  Palette: TDiagPalette;
+  Restyle: Boolean;
+  i: Integer;
+begin
+  if not Supports(BorlandIDEServices, IOTAIDEThemingServices, ThemeSvc) then
+    Exit;
+  if not ThemeSvc.IDEThemingEnabled then
+    Exit;
+  Style := ThemeSvc.StyleServices;
+  { ApplyTheme stil adini degistirmez: panel, olusturuldugu temanin stilinde
+    kalir ve tema degisince yari koyu yari acik gorunur. }
+  Restyle := (Style <> nil) and not SameText(StyleName, Style.Name);
+  if Restyle then
+    UseStyle(Self, Style.Name);
+  ThemeSvc.ApplyTheme(Self);
+  { Listeler zemin rengini pencereleri olusurken alir; yeniden cizmek yetmez. }
+  if Restyle then
+  begin
+    RecreateWnd;
+    { Gizli sekmedeki liste, penceresi olusana dek Items.Count = 0 dondurur;
+      eski kayitlari silen kod buna guvenir. }
+    for i := 0 to ComponentCount - 1 do
+      if Components[i] is TListView then
+        TListView(Components[i]).HandleNeeded;
+  end;
+  if Style <> nil then
+  begin
+    FListBack := Style.GetSystemColor(clWindow);
+    Palette := TDiagPalette.Make(Style.GetSystemColor(clWindow),
+      Style.GetSystemColor(clWindowText));
+    FCpuGraph.Palette := Palette;
+    FMemGraph.Palette := Palette;
+    FTiles.Palette := Palette;
+    FLegend.Palette := Palette;
+    FTimeline.Palette := Palette;
+    BuildIcons;
+  end;
+end;
+
+{ Dar panelde Temizle ve Rapor yalniz ikonla durur }
+procedure TBarutAliDiagToolForm.pnlToolsResize(Sender: TObject);
+var
+  Gap: Integer;
+  Narrow: Boolean;
+begin
+  Gap := btnPause.Left - btnMark.Left - btnMark.Width;
+  Narrow := pnlTools.ClientWidth < btnClear.Left + ScaleValue(88 + 92 + 8) + Gap;
+  btnClear.Caption := IfThen(Narrow, '', Tx('Clear'));
+  btnClear.Width := ScaleValue(IfThen(Narrow, 28, 88));
+  btnReport.Caption := IfThen(Narrow, '', Tx('Report...'));
+  btnReport.Width := ScaleValue(IfThen(Narrow, 28, 92));
+  btnReport.Left := btnClear.Left + btnClear.Width + Gap;
+end;
+
+procedure TBarutAliDiagToolForm.BuildIcons;
+var
+  ThemeSvc: IOTAIDEThemingServices;
+  Style: TCustomStyleServices;
+begin
+  Style := nil;
+  if Supports(BorlandIDEServices, IOTAIDEThemingServices, ThemeSvc) and
+     ThemeSvc.IDEThemingEnabled then
+    Style := ThemeSvc.StyleServices;
+  TButtonIcons(FIcons).Build(Style, ScaleValue(16));
+end;
+
+{ Panel baska olcekli ekrana tasindi }
+procedure TBarutAliDiagToolForm.ChangeScale(M, D: Integer; isDpiChange: Boolean);
+begin
+  inherited;
+  if (FIcons <> nil) and (M <> D) then
+    BuildIcons;
+end;
+
+procedure TBarutAliDiagToolForm.TryAttachCurrentProcess;
+var
+  DebugSvc: IOTADebuggerServices;
+  Proc: IOTAProcess;
+begin
+  if Supports(BorlandIDEServices, IOTADebuggerServices, DebugSvc) then
+  begin
+    Proc := DebugSvc.CurrentProcess;
+    if Proc <> nil then
+      AttachProcess(SafeProcessId(Proc));
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.ShowWatching;
+begin
+  lblStatus.Caption := Format(Tx('Monitoring: %s (PID %d)'),
+    [FSampler.ExeName, FSampler.Pid]);
+end;
+
+procedure TBarutAliDiagToolForm.AttachProcess(APid: Cardinal);
+begin
+  { PID 0: surec henuz OS tarafinda hazir degil — timer sonraki saniye
+    CurrentProcess uzerinden yeniden dener. }
+  if APid = 0 then
+  begin
+    lblStatus.Caption := Tx('Attaching to process...');
+    Exit;
+  end;
+  if FSampler.Pid = APid then
+    Exit; // zaten bagli
+
+  if FSampler.Attach(APid) then
+  begin
+    FReportExe := FSampler.ExeName;
+    FinishMeasure(True); // onceki surecin olcumu acik kaldiysa
+    FLastFailedPid := 0;
+    FHaveLast := False;
+    FCpuGraph.Clear;
+    FMemGraph.Clear;
+    FTiles.Clear;
+    ClearHeap; // sinif adresleri surece ozeldir
+    ShowWatching;
+    StopFreezeWatch;
+    FFreezes.Clear;
+    FLastPoll := GetTickCount64;
+    FLastStop := FLastPoll;
+    FStalls := nil;
+    ResolveJobs(True);
+    FHotspots.Clear;
+    FFreeze := TFreezeWatcher.Create(APid);
+    FFreeze.Limit := FFreezeLimit;
+    AddEvent(Tx('Process started'), Format('%s (PID %d)', [FSampler.ExeName, APid]));
+    TakeSample(False);
+    UpdateMeasureButton;
+  end
+  else if FSampler.Pid = 0 then
+  begin
+    // yalnizca gercekten bagli degilken durum/uyari goster;
+    // bagliyken gelen hatali PID denemeleri paneli kirletmesin
+    lblStatus.Caption := Format(Tx('Could not open PID %d — will retry'), [APid]);
+    if FLastFailedPid <> APid then
+    begin
+      FLastFailedPid := APid;
+      AddEvent(Tx('Warning'), Format(Tx('OpenProcess failed for PID %d'), [APid]));
+    end;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.DetachProcess(APid: Cardinal);
+begin
+  if (FSampler.Pid <> 0) and ((APid = 0) or (APid = FSampler.Pid)) then
+  begin
+    if FFreeze <> nil then
+      FFreeze.Stop; // suren donma varsa kapandi diye biter
+    ReportFreezes(True);
+    ResolveJobs(True);
+    StopFreezeWatch;
+    AddEvent(Tx('Process ended'), Format('%s (PID %d)',
+      [FSampler.ExeName, FSampler.Pid]));
+    lblStatus.Caption := Format(Tx('Ended: %s — graph frozen.'),
+      [FSampler.ExeName]);
+    FSampler.Detach;
+    FinishMeasure(True);
+    FHaveLast := False;
+    UpdateMeasureButton;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.AddEvent(const AEvent, ADetail: string;
+  AMs: Integer);
+var
+  E: TEventEntry;
+begin
+  Inc(FEventId);
+  E.Id := FEventId;
+  E.TimeStr := FormatDateTime('hh:nn:ss', Now);
+  E.Event := AEvent;
+  E.Detail := ADetail;
+  E.Ms := AMs;
+  E.Lines := nil;
+  E.Facts := Default(TFreezeFacts);
+  FEvents.Add(E);
+  if FEvents.Count > MAX_ROWS then
+    FEvents.Delete(0);
+  if not FPaused and EventVisible(E) then
+    ShowEvent(E);
+end;
+
+function TBarutAliDiagToolForm.EventVisible(const AEntry: TEventEntry): Boolean;
+var
+  Txt: string;
+begin
+  Txt := Trim(edFilter.Text);
+  Result := (Txt = '') or ContainsText(AEntry.Event, Txt) or
+    ContainsText(AEntry.Detail, Txt);
+end;
+
+procedure TBarutAliDiagToolForm.ShowEvent(const AEntry: TEventEntry);
+var
+  Item: TListItem;
+begin
+  Item := lvEvents.Items.Insert(0);
+  Item.Data := Pointer(NativeInt(AEntry.Id));
+  Item.Caption := AEntry.TimeStr;
+  Item.SubItems.Add(AEntry.Event);
+  Item.SubItems.Add(AEntry.Detail);
+  while lvEvents.Items.Count > MAX_ROWS do
+    lvEvents.Items.Delete(lvEvents.Items.Count - 1);
+end;
+
+function TBarutAliDiagToolForm.BackendVisible(AEntry: TBackendEntry): Boolean;
+begin
+  Result := (not chkIssues.Checked or AEntry.IsError or AEntry.IsSlow) and
+    AEntry.Matches(Trim(edFilter.Text));
+end;
+
+function TBarutAliDiagToolForm.SqlVisible(AEntry: TSqlEntry): Boolean;
+begin
+  Result := (not chkIssues.Checked or AEntry.IsError or AEntry.IsSlow or
+    AEntry.IsRepeated) and AEntry.Matches(Trim(edFilter.Text));
+end;
+
+{ Filtre degisince veya duraklatma bitince listeleri kayitlardan yeniden kurar }
+procedure TBarutAliDiagToolForm.RebuildLists;
+var
+  i: Integer;
+begin
+  lvEvents.Items.BeginUpdate;
+  lvBackend.Items.BeginUpdate;
+  lvSql.Items.BeginUpdate;
+  try
+    lvEvents.Items.Clear;
+    ShowHotLines(0);
+    for i := 0 to FEvents.Count - 1 do
+      if EventVisible(FEvents[i]) then
+        ShowEvent(FEvents[i]);
+    lvBackend.Items.Clear;
+    for i := 0 to FBackend.Count - 1 do
+      if BackendVisible(FBackend[i]) then
+        ShowBackendEntry(FBackend[i]);
+    lvSql.Items.Clear;
+    for i := 0 to FSql.Count - 1 do
+      if SqlVisible(FSql[i]) then
+        ShowSqlEntry(FSql[i]);
+    RebuildErrors;
+    ShowHeap;
+    RefreshTimeline;
+  finally
+    lvSql.Items.EndUpdate;
+    lvBackend.Items.EndUpdate;
+    lvEvents.Items.EndUpdate;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.FilterChanged(Sender: TObject);
+begin
+  RebuildLists;
+end;
+
+procedure TBarutAliDiagToolForm.pcTabsChange(Sender: TObject);
+begin
+  edFilter.Enabled := pcTabs.ActivePage <> tsMeasure;
+  chkIssues.Enabled := (pcTabs.ActivePage = tsBackend) or
+    (pcTabs.ActivePage = tsSql) or (pcTabs.ActivePage = tsHeap);
+  // donma siniri yalniz Olaylar'da, oradaki etkisiz kutunun yerinde durur
+  chkIssues.Visible := pcTabs.ActivePage <> tsEvents;
+  cbFreeze.Visible := pcTabs.ActivePage = tsEvents;
+  if pcTabs.ActivePage = tsSql then
+    chkIssues.Caption := Tx('Error / slow / repeated')
+  else if pcTabs.ActivePage = tsHeap then
+    chkIssues.Caption := Tx('Growing only')
+  else
+    chkIssues.Caption := Tx('Errors / slow only');
+  if FTimelineDirty and (pcTabs.ActivePage = tsTimeline) then
+    RefreshTimeline;
+end;
+
+procedure TBarutAliDiagToolForm.pnlGraphsResize(Sender: TObject);
+var
+  W, H, TileH, LegendH: Integer;
+begin
+  if FLegend = nil then
+    Exit;
+  W := pnlGraphs.ClientWidth;
+  LegendH := ScaleValue(20);
+  H := pnlGraphs.ClientHeight - LegendH;
+  TileH := Min(ScaleValue(78), H div 3);
+  FCpuGraph.SetBounds(0, 0, W, (H - TileH) div 2);
+  FMemGraph.SetBounds(0, FCpuGraph.Height, W, H - TileH - FCpuGraph.Height);
+  FTiles.SetBounds(0, H - TileH, W, TileH);
+  FLegend.SetBounds(0, H, W, LegendH);
+end;
+
+procedure TBarutAliDiagToolForm.btnPauseClick(Sender: TObject);
+begin
+  FPaused := not FPaused;
+  UpdatePauseButton;
+  if not FPaused then
+    RebuildLists; // beklerken gelen kayitlar
+end;
+
+procedure TBarutAliDiagToolForm.UpdatePauseButton;
+begin
+  if FPaused then
+  begin
+    btnPause.Caption := Tx('Resume');
+    TButtonIcons(FIcons).Assign(btnPause, biResume);
+  end
+  else
+  begin
+    btnPause.Caption := Tx('Pause');
+    TButtonIcons(FIcons).Assign(btnPause, biPause);
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.btnClearClick(Sender: TObject);
+begin
+  FCpuGraph.Clear;
+  FMemGraph.Clear;
+  FTiles.Clear;
+  lvEvents.Items.Clear;
+  ShowHotLines(0);
+  lvBackend.Items.Clear;  // Item.Data kayitlari gosterir, once liste bosalmali
+  lvSql.Items.Clear;
+  lvErrors.Items.Clear;
+  lvMeasure.Items.Clear;
+  FMeasures.Clear;
+  ShowCompare;
+  FEvents.Clear;
+  FBackend.Clear;
+  RefreshTimeline;
+  FSql.Clear;
+  FSqlRepeats.Clear;
+  FErrors.Clear;
+  ClearHeap;
+  mmErrors.Clear;
+  mmDetail.Clear;
+  mmSql.Clear;
+end;
+
+{ ---- Olcum ---- }
+
+{ Yeni ornek alir; surec kapanmissa False. ADraw: grafiklere de yazilir }
+function TBarutAliDiagToolForm.TakeSample(ADraw: Boolean): Boolean;
+var
+  S: TProcSample;
+begin
+  Result := FSampler.Sample(S);
+  if not Result then
+    Exit;
+  FLast := S;
+  FHaveLast := True;
+  if FMeasure.Active then
+  begin
+    FMeasure.PeakMB := Max(FMeasure.PeakMB, S.PrivateMB);
+    if ADraw then
+    begin
+      FMeasure.CpuSum := FMeasure.CpuSum + S.CpuPercent;
+      Inc(FMeasure.CpuCount);
+    end;
+  end;
+  if ADraw and not FPaused then
+  begin
+    FCpuGraph.AddValue(S.CpuPercent, '');
+    FMemGraph.AddValue(S.PrivateMB, Format('WS %.1f MB', [S.WorkingSetMB]));
+    FTiles.AddValues([S.GdiObjects, S.UserObjects, S.Handles, S.Threads]);
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.UpdateMeasureButton;
+var
+  Sec: Integer;
+begin
+  if FMeasure.Active then
+  begin
+    Sec := (GetTickCount64 - FMeasure.Tick) div 1000;
+    btnMark.Caption := Format(Tx('Stop measuring (%d:%.2d)'), [Sec div 60, Sec mod 60]);
+    TButtonIcons(FIcons).Assign(btnMark, biStop);
+  end
+  else
+  begin
+    btnMark.Caption := Tx('Start measuring');
+    TButtonIcons(FIcons).Assign(btnMark, biStart);
+  end;
+  btnMark.Enabled := FMeasure.Active or (FSampler.Pid <> 0);
+  UpdateHeapButton;
+end;
+
+procedure TBarutAliDiagToolForm.btnMarkClick(Sender: TObject);
+begin
+  if FMeasure.Active then
+    FinishMeasure(False)
+  else
+    StartMeasure;
+end;
+
+procedure TBarutAliDiagToolForm.StartMeasure;
+begin
+  if not TakeSample(False) then
+    Exit;
+  Inc(FMeasureNo);
+  FMeasure := Default(TMeasureStart);
+  FMeasure.Active := True;
+  FMeasure.No := FMeasureNo;
+  FMeasure.Tick := GetTickCount64;
+  FMeasure.ExeName := FSampler.ExeName;
+  FMeasure.Sample := FLast;
+  FMeasure.PeakMB := FLast.PrivateMB;
+  FMeasure.HttpCount := FHttpCount;
+  FMeasure.HttpErrors := FHttpErrors;
+  FMeasure.HttpMs := FHttpMs;
+  FMeasure.SqlCount := FSqlCount;
+  FMeasure.SqlErrors := FSqlErrors;
+  FMeasure.SqlMs := FSqlMs;
+  FMeasure.FreezeCount := FFreezeCount;
+  FMeasure.FreezeMs := FFreezeMs;
+  FCpuGraph.AddMark(FMeasure.No);
+  FMemGraph.AddMark(FMeasure.No);
+  UpdateMeasureButton;
+end;
+
+procedure TBarutAliDiagToolForm.FinishMeasure(AProcessEnded: Boolean);
+var
+  Item: TListItem;
+  R: TMeasureResult;
+  M: TMetric;
+  B: TProcSample;
+begin
+  if not FMeasure.Active then
+    Exit;
+  if not AProcessEnded then
+    TakeSample(False); // surec kapandiysa son ornek kullanilir
+  ReportFreezes(True);
+  FMeasure.Active := False;
+  B := FMeasure.Sample;
+  FCpuGraph.AddMark(-FMeasure.No);
+  FMemGraph.AddMark(-FMeasure.No);
+
+  R := Default(TMeasureResult);
+  R.No := FMeasure.No;
+  R.EndTime := Now;
+  R.ExeName := FMeasure.ExeName;
+  R.ProcessEnded := AProcessEnded;
+  R.Values[mtSeconds] := (GetTickCount64 - FMeasure.Tick) / 1000;
+  R.Values[mtMemory] := FLast.PrivateMB - B.PrivateMB;
+  R.Values[mtWorkingSet] := FLast.WorkingSetMB - B.WorkingSetMB;
+  R.Values[mtHandles] := FLast.Handles - B.Handles;
+  R.Values[mtGdi] := FLast.GdiObjects - B.GdiObjects;
+  R.Values[mtUser] := FLast.UserObjects - B.UserObjects;
+  R.Values[mtThreads] := FLast.Threads - B.Threads;
+  R.Values[mtHttp] := FHttpCount - FMeasure.HttpCount;
+  R.Values[mtHttpMs] := FHttpMs - FMeasure.HttpMs;
+  R.Values[mtSql] := FSqlCount - FMeasure.SqlCount;
+  R.Values[mtSqlMs] := FSqlMs - FMeasure.SqlMs;
+  R.Values[mtErrors] := FHttpErrors - FMeasure.HttpErrors + FSqlErrors - FMeasure.SqlErrors;
+  R.Values[mtFreezes] := FFreezeCount - FMeasure.FreezeCount;
+  R.Values[mtFreezeSec] := (FFreezeMs - FMeasure.FreezeMs) / 1000;
+  if FMeasure.CpuCount > 0 then
+    R.Values[mtCpu] := FMeasure.CpuSum / FMeasure.CpuCount
+  else
+    R.Values[mtCpu] := NaN;
+  R.Values[mtPeakMemory] := FMeasure.PeakMB;
+  FMeasures.Add(R);
+
+  lvMeasure.ClearSelection;
+  Item := lvMeasure.Items.Insert(0);
+  Item.Caption := IntToStr(R.No);
+  for M := Low(TMetric) to High(TMetric) do
+    Item.SubItems.Add(R.Text(M));
+  // yeni olcum bir oncekiyle karsilastirilir; baska ikisi elle secilebilir
+  if lvMeasure.Items.Count > 1 then
+  begin
+    lvMeasure.Items[0].Selected := True;
+    lvMeasure.Items[1].Selected := True;
+  end;
+  ShowCompare;
+
+  if AProcessEnded then
+    AddEvent(Tx('Measurement finished'), Format(Tx('#%d ended because the process closed; the last sample was used'),
+      [FMeasure.No]))
+  else
+  begin
+    pcTabs.ActivePage := tsMeasure;
+    pcTabsChange(nil);
+  end;
+  UpdateMeasureButton;
+end;
+
+{ Tam iki olcum seciliyse; ABefore once yapilandir }
+function TBarutAliDiagToolForm.SelectedMeasures(out ABefore,
+  AAfter: TMeasureResult): Boolean;
+var
+  i, N: Integer;
+begin
+  N := 0;
+  for i := 0 to lvMeasure.Items.Count - 1 do
+    if lvMeasure.Items[i].Selected and (i < FMeasures.Count) then
+    begin
+      Inc(N);
+      if N = 1 then
+        AAfter := FMeasures[FMeasures.Count - 1 - i]
+      else
+        ABefore := FMeasures[FMeasures.Count - 1 - i];
+    end;
+  Result := N = 2;
+end;
+
+procedure TBarutAliDiagToolForm.ShowCompare;
+var
+  Before, After: TMeasureResult;
+  Show: Boolean;
+  L: TCompareLine;
+  Item: TListItem;
+begin
+  Show := SelectedMeasures(Before, After);
+  FCompare := nil;
+  lvCompare.Items.BeginUpdate;
+  try
+    lvCompare.Items.Clear;
+    if Show then
+    begin
+      FCompare := CompareMeasures(Before, After);
+      lvCompare.Columns[1].Caption := Format('#%d', [Before.No]);
+      lvCompare.Columns[2].Caption := Format('#%d', [After.No]);
+      for L in FCompare do
+      begin
+        Item := lvCompare.Items.Add;
+        Item.Caption := L.Name;
+        Item.SubItems.Add(L.Before);
+        Item.SubItems.Add(L.After);
+        Item.SubItems.Add(L.Diff);
+        Item.SubItems.Add(L.Percent);
+      end;
+    end;
+  finally
+    lvCompare.Items.EndUpdate;
+  end;
+  if lvCompare.Visible <> Show then
+  begin
+    if Show then // kisa panelde olcum listesini ezmesin
+      lvCompare.Height := Min(lvCompare.Height, tsMeasure.ClientHeight * 2 div 3);
+    lvCompare.Visible := Show;
+    splCompare.Visible := Show;
+    if Show then
+      splCompare.Top := lvCompare.Top - splCompare.Height;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvMeasureSelectItem(Sender: TObject;
+  Item: TListItem; Selected: Boolean);
+begin
+  if FMeasures <> nil then
+    ShowCompare;
+end;
+
+procedure TBarutAliDiagToolForm.lvCompareCustomDrawItem(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+begin
+  DefaultDraw := True;
+  if Item.Index > High(FCompare) then
+    Exit;
+  MarkRow(Sender, False, FCompare[Item.Index].Change = chWorse);
+  if FCompare[Item.Index].Change = chBetter then
+  begin
+    Sender.Canvas.Brush.Color := FListBack;
+    Sender.Canvas.Font.Color := $0050B040;
+  end;
+end;
+
+{ ---- Bellek ---- }
+
+function SignedText(AValue: Int64): string;
+begin
+  Result := IntToStr(AValue);
+  if AValue > 0 then
+    Result := '+' + Result
+  else if AValue = 0 then
+    Result := '';
+end;
+
+procedure TBarutAliDiagToolForm.SetHeapText(const AText: string);
+begin
+  lblHeap.Caption := AText;
+  lblHeap.Hint := AText; // dar panelde kesilen yazi
+end;
+
+procedure TBarutAliDiagToolForm.UpdateHeapButton;
+begin
+  btnHeap.Enabled := (FHeapJob = nil) and (FSampler.Pid <> 0);
+  btnHeapReset.Enabled := FHeapCounts <> nil;
+  if FHeapJob <> nil then
+    btnHeap.Caption := Tx('Counting...')
+  else
+    btnHeap.Caption := Tx('Count objects');
+end;
+
+procedure TBarutAliDiagToolForm.ClearHeap;
+begin
+  FreeAndNil(FHeapJob);
+  FHeapCounts := nil;
+  FHeapRows := nil;
+  ShowHeap;
+  SetHeapText(Tx('Do the suspected action once and count; then repeat the action and count again. A leaking class grows with every count.'));
+  UpdateHeapButton;
+end;
+
+procedure TBarutAliDiagToolForm.btnHeapResetClick(Sender: TObject);
+begin
+  ClearHeap;
+end;
+
+procedure TBarutAliDiagToolForm.btnHeapClick(Sender: TObject);
+begin
+  if (FHeapJob <> nil) or (FSampler.Pid = 0) then
+    Exit;
+  FHeapJob := THeapCounter.Create(FSampler.Pid);
+  UpdateHeapButton;
+end;
+
+{ Biten sayimi listeye ekler }
+procedure TBarutAliDiagToolForm.CheckHeap;
+var
+  C: THeapCount;
+  R: THeapRow;
+  Grown, Rising: Integer;
+  Txt: string;
+begin
+  if (FHeapJob = nil) or not FHeapJob.Finished then
+    Exit;
+  C := FHeapJob.Result;
+  FreeAndNil(FHeapJob);
+  if C.Error <> '' then
+    SetHeapText(C.Error)
+  else
+  begin
+    if Length(FHeapCounts) >= MAX_HEAP_COUNTS then
+      Delete(FHeapCounts, 1, 1); // ilk sayim karsilastirma icin kalir
+    FHeapCounts := FHeapCounts + [C];
+    FHeapRows := CompareCounts(FHeapCounts);
+    Txt := Format(Tx('Count %d: %.0n objects, %.1f MB.'), [Length(FHeapCounts),
+      C.Objects + 0.0, C.Bytes / 1048576]);
+    if Length(FHeapCounts) = 1 then
+      Txt := Txt + Tx(' Repeat the action and count again.')
+    else
+    begin
+      Grown := 0;
+      Rising := 0;
+      for R in FHeapRows do
+      begin
+        Inc(Grown, Ord(R.TotalDiff > 0));
+        Inc(Rising, Ord(R.Rising));
+      end;
+      Txt := Txt + Format(Tx(' Grown: %d'), [Grown]);
+      if Length(FHeapCounts) > 2 then
+        Txt := Txt + Format(Tx(', growing in every count: %d.'), [Rising])
+      else
+        Txt := Txt + Tx('. Repeat once more and count.');
+    end;
+    if C.Skipped > 0 then
+      Txt := Txt + Tx(' Part of the memory could not be read; the count may be incomplete.');
+    SetHeapText(Txt);
+    ShowHeap;
+  end;
+  UpdateHeapButton;
+end;
+
+{ Tag: FHeapRows sirasi }
+procedure TBarutAliDiagToolForm.ShowHeap;
+var
+  Order: TArray<Integer>;
+  Filter: string;
+  i, N: Integer;
+  Item: TListItem;
+begin
+  Filter := Trim(edFilter.Text);
+  SetLength(Order, Length(FHeapRows));
+  N := 0;
+  for i := 0 to High(FHeapRows) do
+    if (not chkIssues.Checked or (FHeapRows[i].TotalDiff > 0)) and
+       ((Filter = '') or ContainsText(FHeapRows[i].Name, Filter) or
+       ContainsText(FHeapRows[i].UnitName, Filter)) then
+    begin
+      Order[N] := i;
+      Inc(N);
+    end;
+  SetLength(Order, N);
+  if FHeapSort >= 0 then
+    TArray.Sort<Integer>(Order, TComparer<Integer>.Construct(
+      function(const L, R: Integer): Integer
+      var
+        A, B: THeapRow;
+      begin
+        A := FHeapRows[L];
+        B := FHeapRows[R];
+        case FHeapSort of
+          0: Result := CompareText(A.Name, B.Name);
+          1: Result := CompareValue(B.Count, A.Count);
+          2: Result := CompareValue(B.LastDiff, A.LastDiff);
+          3: Result := CompareValue(B.TotalDiff, A.TotalDiff);
+          4: Result := CompareValue(B.Bytes, A.Bytes);
+          5: Result := CompareValue(B.Bytes - B.FirstBytes, A.Bytes - A.FirstBytes);
+          7: Result := CompareText(A.UnitName, B.UnitName);
+        else
+          Result := 0;
+        end;
+        if Result = 0 then
+          Result := L - R;
+      end));
+
+  lvHeap.Items.BeginUpdate;
+  try
+    lvHeap.Items.Clear;
+    for i := 0 to Min(N, MAX_ROWS) - 1 do
+      with FHeapRows[Order[i]] do
+      begin
+        Item := lvHeap.Items.Add;
+        Item.Data := Pointer(NativeInt(Order[i]));
+        Item.Caption := Name;
+        Item.SubItems.Add(IntToStr(Count));
+        Item.SubItems.Add(SignedText(LastDiff));
+        Item.SubItems.Add(SignedText(TotalDiff));
+        Item.SubItems.Add(IntToStr((Bytes + 1023) div 1024));
+        if Length(Counts) > 1 then
+          Item.SubItems.Add(SignedText((Bytes - FirstBytes) div 1024))
+        else
+          Item.SubItems.Add('');
+        Item.SubItems.Add(History);
+        Item.SubItems.Add(UnitName);
+      end;
+  finally
+    lvHeap.Items.EndUpdate;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvHeapColumnClick(Sender: TObject;
+  Column: TListColumn);
+begin
+  if (FHeapSort = Column.Index) or (Column.Index = 6) then
+    FHeapSort := -1
+  else
+    FHeapSort := Column.Index;
+  ShowHeap;
+end;
+
+function TBarutAliDiagToolForm.HeapRowOf(AItem: TListItem;
+  out ARow: THeapRow): Boolean;
+var
+  i: NativeInt;
+begin
+  Result := AItem <> nil;
+  if not Result then
+    Exit;
+  i := NativeInt(AItem.Data);
+  Result := i < Length(FHeapRows);
+  if Result then
+    ARow := FHeapRows[i];
+end;
+
+procedure TBarutAliDiagToolForm.lvHeapCustomDrawItem(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+var
+  R: THeapRow;
+begin
+  DefaultDraw := True;
+  if HeapRowOf(Item, R) then
+    MarkRow(Sender, False, R.Rising);
+end;
+
+procedure TBarutAliDiagToolForm.lvHeapDblClick(Sender: TObject);
+var
+  R: THeapRow;
+begin
+  if HeapRowOf(lvHeap.Selected, R) and (R.UnitName <> '') then
+    OpenClass(R.UnitName, R.Name);
+end;
+
+{ Sinifin tanimini acar; birim acik projede degilse bir sey yapmaz }
+procedure TBarutAliDiagToolForm.OpenClass(const AUnit, AClass: string);
+var
+  Project: IOTAProject;
+  FileName, Name: string;
+  Lines: TArray<string>;
+  i, Line: Integer;
+  Find: TRegEx;
+begin
+  Project := GetActiveProject;
+  if Project = nil then
+    Exit;
+  FileName := '';
+  for i := 0 to Project.GetModuleCount - 1 do
+    if SameText(TPath.GetFileNameWithoutExtension(Project.GetModule(i).FileName), AUnit) then
+    begin
+      FileName := Project.GetModule(i).FileName;
+      Break;
+    end;
+  if (FileName = '') and SameText(TPath.GetFileNameWithoutExtension(Project.FileName), AUnit) then
+    FileName := TPath.ChangeExtension(Project.FileName, '.dpr');
+  if not FileExists(FileName) then
+    Exit;
+  // TDis.TIc<System.Integer> -> TIc
+  Name := TRegEx.Replace(AClass, '<.*>', '');
+  Name := Copy(Name, LastDelimiter('.', Name) + 1);
+  Line := 1;
+  Find := TRegEx.Create('^\s*(type\s+)?' + TRegEx.Escape(Name) + '\s*(<.*>)?\s*=\s*(packed\s+)?class\b',
+    [roIgnoreCase]);
+  try
+    Lines := TFile.ReadAllLines(FileName);
+  except
+    Lines := nil; // UTF-8 olmayan dosya
+  end;
+  if Lines = nil then
+    Lines := TFile.ReadAllLines(FileName, TEncoding.ANSI);
+  for i := 0 to High(Lines) do
+    if Find.IsMatch(Lines[i]) and not Lines[i].TrimRight.EndsWith('class;', True) then
+    begin
+      Line := i + 1;
+      Break;
+    end;
+  OpenSource(FileName, Line);
+end;
+
+{ ---- Rapor ---- }
+
+procedure TBarutAliDiagToolForm.btnReportClick(Sender: TObject);
+begin
+  dlgReport.FileName := Tx('Diagnostics-') + FormatDateTime('yyyy-mm-dd-hhnn', Now) + '.html';
+  if not dlgReport.Execute(Handle) then
+    Exit;
+  SaveReport(dlgReport.FileName);
+  ShellExecute(Handle, 'open', PChar(dlgReport.FileName), nil, nil, SW_SHOWNORMAL);
+end;
+
+type
+  { Ayni istek veya ayni kaliptaki sorgu }
+  TReportGroup = record
+    Name: string;
+    Source: string;
+    Count, Errors: Integer;
+    Total, Worst: Double;
+    Rows: Int64;
+    Repeats: Integer;  // art arda en cok
+    procedure Add(AMs: Double; AError: Boolean);
+  end;
+
+procedure TReportGroup.Add(AMs: Double; AError: Boolean);
+begin
+  Inc(Count);
+  Inc(Errors, Ord(AError));
+  Total := Total + Max(0, AMs);
+  Worst := Max(Worst, AMs);
+end;
+
+{ Rapordaki adres: sunucu disinda parametre ve kayit numarasi icermez }
+function MaskUrl(const AUrl: string): string;
+begin
+  Result := TRegEx.Replace(StripUrlQuery(AUrl).Split(['?'])[0],
+    '/(\d+|[0-9a-f]{8}-[0-9a-f-]{27})(?=/|$)', '/{id}', [roIgnoreCase]);
+end;
+
+{ Istek ve yanit govdesi, adresteki parametreler ve sorgu degerleri rapora yazilmaz;
+  dosya baskasina gonderilebilir. }
+procedure TBarutAliDiagToolForm.SaveReport(const AFileName: string);
+const
+  MAX_GROUPS = 30;
+  MAX_CHARTS = 40;  // cizelge grubu
+  MAX_SINGLES = 50; // tek tek yazilan yavas kayit
+  STYLES: array[TChange] of TRowStyle = (rsNormal, rsGood, rsWarning);
+  RISING_STYLE: array[Boolean] of TRowStyle = (rsNormal, rsWarning);
+  ISSUE_STYLE: array[Boolean] of TRowStyle = (rsWarning, rsError);
+var
+  Rep: THtmlReport;
+  Pc: TPcInfo;
+  Groups: TDictionary<string, TReportGroup>;
+
+  procedure Collect(const AKey, AName, ASource: string; AMs: Double; AError: Boolean;
+    ARows: Integer = 0; ARepeat: Integer = 0);
+  var
+    G: TReportGroup;
+  begin
+    if not Groups.TryGetValue(AKey, G) then
+    begin
+      G := Default(TReportGroup);
+      G.Name := AName;
+      G.Source := ASource;
+    end;
+    G.Add(AMs, AError);
+    Inc(G.Rows, Max(0, ARows));
+    G.Repeats := Max(G.Repeats, ARepeat);
+    Groups.AddOrSetValue(AKey, G);
+  end;
+
+  procedure WriteGroups(const ANameTitle, ASourceTitle: string; ASlowMs: Integer;
+    ASql: Boolean);
+  var
+    A: TArray<TReportGroup>;
+    Cells: TArray<string>;
+    i: Integer;
+    Style: TRowStyle;
+  begin
+    A := Groups.Values.ToArray;
+    TArray.Sort<TReportGroup>(A, TComparer<TReportGroup>.Construct(
+      function(const L, R: TReportGroup): Integer
+      begin
+        Result := CompareValue(R.Total, L.Total);
+      end));
+    Cells := [ASourceTitle, ANameTitle, Tx('#Count'), Tx('#Total (ms)'), Tx('#Average (ms)'),
+      Tx('#Longest (ms)'), Tx('#Errors')];
+    if ASql then
+      Cells := Cells + [Tx('#Rows'), Tx('#In a row')];
+    Rep.BeginTable(Cells);
+    for i := 0 to Min(High(A), MAX_GROUPS - 1) do
+    begin
+      Style := rsNormal;
+      if A[i].Errors > 0 then
+        Style := rsError
+      else if (A[i].Worst >= ASlowMs) or (A[i].Repeats >= REPEAT_LIMIT) then
+        Style := rsWarning;
+      Cells := [A[i].Source, A[i].Name, IntToStr(A[i].Count), Format('%.0f', [A[i].Total]),
+        Format('%.0f', [A[i].Total / A[i].Count]), Format('%.0f', [Max(0, A[i].Worst)]),
+        IntToStr(A[i].Errors)];
+      if ASql then
+        Cells := Cells + [IntToStr(A[i].Rows), IfThen(A[i].Repeats >= REPEAT_LIMIT,
+          '×' + IntToStr(A[i].Repeats))];
+      Rep.Row(Cells, Style);
+    end;
+    Rep.EndTable;
+    if Length(A) > MAX_GROUPS then
+      Rep.Paragraph(Format(Tx('Showing the %d entries with the longest total time; %d more not shown.'),
+        [MAX_GROUPS, Length(A) - MAX_GROUPS]));
+    Groups.Clear;
+  end;
+
+  { Panelin o anki durumu; hepsi tek bakista }
+  procedure WriteSummary;
+  var
+    S: TArray<TDiagSample>;
+    P: TDiagSample;
+    E: TEventEntry;
+    H: TBackendEntry;
+    Q: TSqlEntry;
+    Err: TErrorEntry;
+    CpuSum, CpuMax, MemMax, Ms: Double;
+    N, Bad: Integer;
+  begin
+    Rep.Heading(Tx('Summary'), riSummary);
+    Rep.BeginTable([Tx('Metric'), Tx('Value')]);
+    S := FCpuGraph.Samples;
+    if S <> nil then
+    begin
+      CpuSum := 0;
+      CpuMax := 0;
+      for P in S do
+      begin
+        CpuSum := CpuSum + P.Value;
+        CpuMax := Max(CpuMax, P.Value);
+      end;
+      Rep.Row([Tx('Graph range'), Format('%s - %s', [FormatDateTime('hh:nn:ss', S[0].Time),
+        FormatDateTime('hh:nn:ss', S[High(S)].Time)])]);
+      Rep.Row(['CPU', Format(Tx('average %.1f%%, peak %.1f%%'), [CpuSum / Length(S), CpuMax])]);
+    end;
+    S := FMemGraph.Samples;
+    if S <> nil then
+    begin
+      MemMax := 0;
+      for P in S do
+        MemMax := Max(MemMax, P.Value);
+      Rep.Row([Tx('Memory'), Format(Tx('%.1f MB at start, %.1f MB at end, peak %.1f MB'),
+        [S[0].Value, S[High(S)].Value, MemMax])]);
+    end;
+    Ms := 0;
+    Bad := 0;
+    for H in FBackend do
+    begin
+      Ms := Ms + H.DurationMs;
+      Inc(Bad, Ord(H.IsError));
+    end;
+    Rep.Row([Tx('HTTP requests'), Format(Tx('%d requests, %d failed, %.0f ms in total'),
+      [FBackend.Count, Bad, Ms])], RISING_STYLE[Bad > 0]);
+    Ms := 0;
+    Bad := 0;
+    for Q in FSql do
+    begin
+      Ms := Ms + Max(0, Q.DurationMs);
+      Inc(Bad, Ord(Q.IsError));
+    end;
+    Rep.Row([Tx('SQL queries'), Format(Tx('%d queries, %d failed, %.0f ms in total'),
+      [FSql.Count, Bad, Ms])], RISING_STYLE[Bad > 0]);
+    N := 0;
+    for Err in FErrors do
+      Inc(N, Err.Count);
+    Rep.Row(['Exception', Format(Tx('%d kinds, %d times'), [FErrors.Count, N])],
+      RISING_STYLE[N > 0]);
+    N := 0;
+    Ms := 0;
+    for E in FEvents do
+      if E.Event = EVENT_FREEZE then
+      begin
+        Inc(N);
+        Ms := Ms + E.Ms;
+      end;
+    Rep.Row([Tx('Freeze'), Format(Tx('%d times, %.1f s in total'), [N, Ms / 1000])],
+      RISING_STYLE[N > 0]);
+    Rep.EndTable;
+  end;
+
+  { Once toplamlar, sonra her donma; en yeni basta }
+  procedure WriteFreezes;
+  var
+    i, N, Total, Longest, Main: Integer;
+    E: TEventEntry;
+    L: THotLine;
+    State: string;
+  begin
+    N := 0;
+    Total := 0;
+    Longest := 0;
+    for E in FEvents do
+      if E.Event = EVENT_FREEZE then
+      begin
+        Inc(N);
+        Inc(Total, E.Ms);
+        Longest := Max(Longest, E.Ms);
+      end;
+    if N = 0 then
+      Exit;
+    Rep.Heading(Tx('Freezes'), riFreeze, 0, N);
+    Rep.BeginStats;
+    Rep.Stat(riFreeze, '#e0504a', IntToStr(N), Tx('freezes'));
+    Rep.Stat(riClock, '#d98a35', FreezeText(Total), Tx('total time'));
+    Rep.Stat(riRank, '#8a6fe8', FreezeText(Longest), Tx('longest'));
+    Rep.EndStats;
+    for i := FEvents.Count - 1 downto 0 do
+    begin
+      E := FEvents[i];
+      if E.Event <> EVENT_FREEZE then
+        Continue;
+      State := E.Facts.State;
+      if State = '' then
+        State := Tx('not responding');
+      Rep.BeginFreeze(E.TimeStr, FreezeText(E.Ms), State, E.Facts.Cpu);
+      if E.Facts.HttpCount > 0 then
+        Rep.Fact(riHttp, Format(Tx('%d HTTP requests, longest %s'), [E.Facts.HttpCount,
+          FreezeText(E.Facts.HttpMs)]), StripUrlQuery(E.Facts.Http));
+      if E.Facts.SqlCount > 0 then
+        Rep.Fact(riSql, Format(Tx('%d SQL queries, longest %s'), [E.Facts.SqlCount,
+          FreezeText(E.Facts.SqlMs)]), E.Facts.Sql);
+      Main := MainLine(E.Lines, E.Ms);
+      if Main >= 0 then
+        Rep.Fact(riCode, Format(Tx('Line with the most time, %d%%'),
+          [Min(100, E.Lines[Main].Ms * 100 div Max(1, E.Ms))]),
+          TrimRight(E.Lines[Main].Location + '  ' + E.Lines[Main].Routine));
+      Rep.EndFreeze;
+      if E.Lines = nil then
+        Continue;
+      Rep.BeginTable([Tx('Location'), Tx('Routine'), Tx('Inside'), '=ms', '#%'], E.Ms);
+      for L in E.Lines do
+        Rep.Row([L.Location, L.Routine, L.Inside, IntToStr(L.Ms),
+          IntToStr(Min(100, L.Ms * 100 div Max(1, E.Ms)))], rsNormal, L.Depth);
+      Rep.EndTable;
+    end;
+  end;
+
+  procedure WriteComputer;
+  const
+    GB = 1024 * 1024 * 1024;
+
+    { Bos ve dolu orani; ANote'a yazilir }
+    function Usage(ATotal, AFree: Int64; out ANote: string): Integer;
+    begin
+      Result := Round((ATotal - AFree) * 100 / Max(Int64(1), ATotal));
+      ANote := Format(Tx('%.*f GB free, %d%% used'), [IfThen(AFree < 100 * Int64(GB), 1, 0),
+        AFree / GB, Result]);
+    end;
+
+    { Ilki buyuk yazilir, kalanlari altina }
+    procedure List(AIcon: TReportIcon; const AColor, ALabel: string;
+      const AItems: TArray<string>);
+    begin
+      if AItems <> nil then
+        Rep.Card(AIcon, AColor, ALabel, AItems[0],
+          string.Join(' | ', Copy(AItems, 1, MaxInt)));
+    end;
+
+  var
+    Note: string;
+    Percent: Integer;
+  begin
+    Rep.Heading(Tx('Computer'), riComputer);
+    Rep.BeginCards;
+    Rep.Card(riComputer, '#3e8fd8', Tx('Computer'), Pc.Name, Format(Tx('up %s, '), [Pc.UpTime]) +
+      Pc.Locale + IfThen(Pc.Remote, Tx(', remote desktop')));
+    Rep.Card(riWindows, '#2fa8a8', Tx('Operating system'), Pc.OsName, Pc.OsVersion);
+    Rep.Card(riChip, '#d98a35', Tx('Processor'), Pc.CpuName, Format(Tx('%d cores, %d threads, %.1f GHz'), [Pc.CpuCores, Pc.CpuThreads, Pc.CpuMHz / 1000]));
+    Percent := Usage(Pc.RamTotal, Pc.RamFree, Note);
+    Rep.Card(riRam, '#2fa860', Tx('Memory (RAM)'), Format('%.1f GB', [Pc.RamTotal / GB]), Note,
+      Percent);
+    List(riGpu, '#8a6fe8', Tx('Graphics card'), Pc.Gpus);
+    List(riComputer, '#e0689f', Tx('Display'), Pc.Screens);
+    Percent := Usage(Pc.DriveTotal, Pc.DriveFree, Note);
+    Rep.Card(riDrive, '#5b7fa6', 'Disk', Format('%s %.0f GB', [Pc.Drive, Pc.DriveTotal / GB]),
+      Note, Percent);
+    Rep.Card(riDelphi, '#e0504a', 'Delphi', Pc.IdeName, Pc.IdeVersion);
+    Rep.EndCards;
+  end;
+
+  { Son sayimin toplami }
+  procedure WriteHeapStats(ACount: Integer; const ALabel: string);
+  begin
+    Rep.BeginStats;
+    Rep.Stat(riObjects, '#b07cf2', Format('%.0n', [FHeapCounts[High(FHeapCounts)].Objects + 0.0]),
+      Tx('objects'));
+    Rep.Stat(riRam, '#2fa860', Format('%.1f MB', [FHeapCounts[High(FHeapCounts)].Bytes / 1048576]),
+      Tx('memory used'));
+    Rep.Stat(riRank, '#d98a35', IntToStr(ACount), ALabel);
+    Rep.EndStats;
+  end;
+
+  { GDI, USER, handle ve is parcacigi sayilari }
+  procedure WriteCounters;
+  const
+    COLORS: array[0..3] of string = ('#b07cf2', '#e0689f', '#2fa8a8', '#d98a35');
+  var
+    T: TDiagTile;
+    S, Cpu: TArray<TDiagSample>;
+    i, k, V, Lo, Hi: Integer;
+  begin
+    if (FTiles.Tiles = nil) or (FTiles.Tiles[0].History = nil) then
+      Exit;
+    Rep.Heading(Tx('Resource counters'), riCounter);
+    Rep.BeginTable([Tx('Counter'), Tx('#Start'), Tx('#End'), Tx('#Change'), Tx('#Min'), Tx('#Max'), Tx('#Limit')]);
+    for T in FTiles.Tiles do
+    begin
+      Lo := MaxInt;
+      Hi := 0;
+      for V in T.History do
+      begin
+        Lo := Min(Lo, V);
+        Hi := Max(Hi, V);
+      end;
+      V := T.History[High(T.History)];
+      Rep.Row([T.Title, IntToStr(T.Base), IntToStr(V), SignedText(V - T.Base),
+        IntToStr(Lo), IntToStr(Hi), IfThen(T.Limit > 0, IntToStr(T.Limit))],
+        RISING_STYLE[(T.Limit > 0) and (Hi >= T.Limit * 0.8)]);
+    end;
+    Rep.EndTable;
+    Rep.Paragraph(Tx('Start: the moment the panel attached to the program. The graphs below do not start at zero, so small increases are visible too.'));
+    Cpu := FCpuGraph.Samples;
+    Rep.BeginPair;
+    for i := 0 to High(FTiles.Tiles) do
+    begin
+      T := FTiles.Tiles[i];
+      if Length(T.History) <> Length(Cpu) then
+        Continue;
+      S := Copy(Cpu); // zaman, donma ve olcum isaretleri ortaktir
+      for k := 0 to High(S) do
+      begin
+        S[k].Value := T.History[k];
+        S[k].Issue := diNone;
+      end;
+      Rep.Chart(T.Title, '', S, COLORS[i mod 4], False);
+    end;
+    Rep.EndPair;
+  end;
+
+  procedure WriteTimeline;
+  var
+    Items: TArray<TDiagRequest>;
+    G: TArray<TDiagRequestGroup>;
+    i: Integer;
+  begin
+    Items := Requests('');
+    if Items = nil then
+      Exit;
+    for i := 0 to High(Items) do
+      Items[i].Path := MaskUrl('/' + Items[i].Path).Substring(1);
+    G := GroupRequests(Items);
+    Rep.Heading(Tx('Timeline'), riTimeline);
+    Rep.Paragraph(Tx('Requests with no gap longer than half a second are grouped; newest first. Bars shifting to the right ran one after another, bars stacked under each other ran at the same time. Orange title: running the requests one after another added 200 ms or more.'));
+    for i := 0 to Min(High(G), MAX_CHARTS - 1) do
+      Rep.Timeline(G[i]);
+    if Length(G) > MAX_CHARTS then
+      Rep.Paragraph(Format(Tx('Showing the last %d groups; %d older groups not shown.'),
+        [MAX_CHARTS, Length(G) - MAX_CHARTS]));
+  end;
+
+  { Tek tek yavas veya hatali istekler, en uzun basta }
+  procedure WriteSlowRequests;
+  var
+    A: TArray<TBackendEntry>;
+    H: TBackendEntry;
+    i: Integer;
+  begin
+    A := nil;
+    for H in FBackend do
+      if H.IsError or H.IsSlow then
+        A := A + [H];
+    if A = nil then
+      Exit;
+    TArray.Sort<TBackendEntry>(A, TComparer<TBackendEntry>.Construct(
+      function(const L, R: TBackendEntry): Integer
+      begin
+        Result := CompareValue(R.DurationMs, L.DurationMs);
+      end));
+    Rep.SubHeading(Tx('Slow and failed requests'));
+    Rep.BeginTable([Tx('Time'), Tx('Method'), Tx('Address'), Tx('#Status'), '#ms']);
+    for i := 0 to Min(High(A), MAX_SINGLES - 1) do
+      Rep.Row([A[i].TimeStr, A[i].Method, MaskUrl(A[i].Url),
+        IfThen(A[i].Error <> '', Tx('ERROR'), IntToStr(A[i].Status)),
+        IntToStr(A[i].DurationMs)], ISSUE_STYLE[A[i].IsError]);
+    Rep.EndTable;
+    if Length(A) > MAX_SINGLES then
+      Rep.Paragraph(Format(Tx('Showing the %d longest entries; %d more not shown.'),
+        [MAX_SINGLES, Length(A) - MAX_SINGLES]));
+  end;
+
+  procedure WriteSlowQueries;
+  var
+    A: TArray<TSqlEntry>;
+    Q: TSqlEntry;
+    i: Integer;
+  begin
+    A := nil;
+    for Q in FSql do
+      if Q.IsError or Q.IsSlow then
+        A := A + [Q];
+    if A = nil then
+      Exit;
+    TArray.Sort<TSqlEntry>(A, TComparer<TSqlEntry>.Construct(
+      function(const L, R: TSqlEntry): Integer
+      begin
+        Result := CompareValue(R.DurationMs, L.DurationMs);
+      end));
+    Rep.SubHeading(Tx('Slow and failed queries'));
+    Rep.BeginTable([Tx('Time'), Tx('Source'), Tx('Query'), Tx('#Rows'), '#ms']);
+    for i := 0 to Min(High(A), MAX_SINGLES - 1) do
+      Rep.Row([A[i].TimeStr, A[i].Source, FlatSql(A[i].Sql, False),
+        IfThen(A[i].Rows >= 0, IntToStr(A[i].Rows), '-'),
+        IfThen(A[i].IsError, Tx('ERROR'), Format('%.0f', [A[i].DurationMs]))],
+        ISSUE_STYLE[A[i].IsError]);
+    Rep.EndTable;
+    if Length(A) > MAX_SINGLES then
+      Rep.Paragraph(Format(Tx('Showing the %d longest entries; %d more not shown.'),
+        [MAX_SINGLES, Length(A) - MAX_SINGLES]));
+  end;
+
+  procedure WriteEvents;
+  var
+    i: Integer;
+    E: TEventEntry;
+    Detail: string;
+    Style: TRowStyle;
+  begin
+    if FEvents.Count = 0 then
+      Exit;
+    Rep.Heading(Tx('Events'), riEvent, FEvents.Count);
+    Rep.BeginTable([Tx('Time'), Tx('Event'), Tx('Details')]);
+    for i := FEvents.Count - 1 downto 0 do
+    begin
+      E := FEvents[i];
+      Detail := StripUrlQuery(E.Detail);
+      Style := rsNormal;
+      if E.Event = EVENT_ERROR then
+        Style := rsError
+      else if (E.Event = EVENT_FREEZE) or (E.Event = EVENT_REPEAT) then
+        Style := rsWarning;
+      if E.Event = EVENT_REPEAT then
+        // sorgu degerleri yazilmaz; olay metni bir degerin ortasinda kesilmis olabilir
+        Detail := TRegEx.Replace(FlatSql(Detail, False), '''[^'']*$', '?');
+      Rep.Row([E.TimeStr, E.Event, Detail], Style);
+    end;
+    Rep.EndTable;
+  end;
+
+var
+  R, Before, After: TMeasureResult;
+  M: TMetric;
+  Cells: TArray<string>;
+  C: TCompareLine;
+  H: TBackendEntry;
+  Q: TSqlEntry;
+  Err: TErrorEntry;
+  Frame: TStackFrame;
+  Row: THeapRow;
+  Rows: TArray<THeapRow>;
+  Pattern, Url: string;
+  i, N, Biggest: Integer;
+begin
+  Groups := nil;
+  Rep := THtmlReport.Create(IfThen(FReportExe <> '', FReportExe, Tx('No program monitored')));
+  try
+    Groups := TDictionary<string, TReportGroup>.Create;
+    Pc := ReadPcInfo;
+    Rep.Chip(riDate, FormatDateTime('d mmmm yyyy hh:nn', Now));
+    if Length(FCpuGraph.Samples) > 1 then
+    begin
+      N := SecondsBetween(FCpuGraph.Samples[0].Time,
+        FCpuGraph.Samples[High(FCpuGraph.Samples)].Time);
+      Rep.Chip(riClock, IfThen(N >= 60, Format(Tx('%d min '), [N div 60])) +
+        Format(Tx('%d s monitored'), [N mod 60]));
+    end;
+    Rep.Chip(riComputer, Pc.Name);
+    Rep.Chip(riWindows, Pc.OsName);
+    WriteSummary;
+    WriteComputer;
+
+    if FMeasures.Count > 0 then
+    begin
+      if SelectedMeasures(Before, After) then
+      begin
+        Rep.Heading(Format(Tx('Comparison: measurement %d and %d'), [Before.No, After.No]),
+          riCompare);
+        Rep.BeginTable([Tx('Metric'), Format(Tx('#Measurement %d'), [Before.No]),
+          Format(Tx('#Measurement %d'), [After.No]), Tx('#Change'), '#%']);
+        for C in CompareMeasures(Before, After) do
+          Rep.Row([C.Name, C.Before, C.After, C.Diff, C.Percent], STYLES[C.Change]);
+        Rep.EndTable;
+        Rep.Paragraph(Tx('Green: decreased. Orange: increased. Changes below 5% are not colored.'));
+      end;
+      Rep.Heading(Tx('Measurements'), riMeasure, FMeasures.Count);
+      Cells := ['#No', Tx('#End time')];
+      for M := Low(TMetric) to High(TMetric) do
+        Cells := Cells + ['#' + MetricName(M)];
+      Rep.BeginTable(Cells);
+      for R in FMeasures do
+      begin
+        Cells := [IntToStr(R.No), FormatDateTime('hh:nn:ss', R.EndTime)];
+        for M := Low(TMetric) to High(TMetric) do
+          Cells := Cells + [R.Text(M)];
+        Rep.Row(Cells);
+      end;
+      Rep.EndTable;
+    end;
+
+    if Length(FCpuGraph.Samples) > 1 then
+    begin
+      Rep.Heading(Tx('CPU and memory'), riCpu);
+      Rep.ChartLegend;
+      Rep.Chart('CPU', '%', FCpuGraph.Samples, '#2fa860');
+      Rep.Chart(Tx('Memory'), 'MB', FMemGraph.Samples, '#3e8fd8');
+    end;
+    WriteCounters;
+
+    WriteFreezes;
+
+    if FErrors.Count > 0 then
+    begin
+      Rep.Heading(Tx('Errors'), riError, 0, FErrors.Count);
+      Rep.BeginTable([Tx('#Last'), Tx('#Count'), Tx('Error'), Tx('Message'), Tx('Call stack')]);
+      for i := FErrors.Count - 1 downto 0 do
+      begin
+        Err := FErrors[i];
+        Pattern := '';
+        for Frame in Err.Error.Frames do
+          if Frame.FileName <> '' then
+            Pattern := Pattern + IfThen(Pattern <> '', ' < ') + Format('%s:%d',
+              [ExtractFileName(Frame.FileName), Frame.Line]);
+        Rep.Row([Err.LastTime, IntToStr(Err.Count), Err.Error.ErrorClass,
+          StripUrlQuery(Err.Error.Message), Pattern], rsError);
+      end;
+      Rep.EndTable;
+    end;
+
+    Rows := Copy(FHeapRows);
+    if Length(FHeapCounts) > 1 then
+    begin
+      Rep.Heading(Tx('Growing classes in memory'), riHeap);
+      WriteHeapStats(Length(FHeapCounts), Tx('counts taken'));
+      N := 0;
+      Biggest := 0;
+      for Row in FHeapRows do
+        if (Row.TotalDiff > 0) and (N < MAX_GROUPS) then
+        begin
+          Inc(N);
+          Biggest := Max(Biggest, Row.Bytes div 1024);
+        end;
+      Rep.BeginTable([Tx('Class'), Tx('Unit'), Tx('#Instances'), Tx('#Change'), '=KB', Tx('Counts')], Biggest);
+      N := 0;
+      for Row in FHeapRows do
+        if (Row.TotalDiff > 0) and (N < MAX_GROUPS) then
+        begin
+          Inc(N);
+          Rep.Row([Row.Name, Row.UnitName, IntToStr(Row.Count), SignedText(Row.TotalDiff),
+            IntToStr(Row.Bytes div 1024), Row.History], RISING_STYLE[Row.Rising]);
+        end;
+      Rep.EndTable;
+      Rep.Paragraph(Tx('Orange: grew in each of the last three counts.'));
+    end
+    else if Length(FHeapCounts) = 1 then
+    begin
+      Rep.Heading(Tx('Classes in memory'), riHeap);
+      TArray.Sort<THeapRow>(Rows, TComparer<THeapRow>.Construct(
+        function(const L, R: THeapRow): Integer
+        begin
+          Result := CompareValue(R.Bytes, L.Bytes);
+        end));
+      WriteHeapStats(Min(Length(Rows), MAX_GROUPS), Tx('largest classes listed'));
+      Biggest := 0;
+      if Rows <> nil then
+        Biggest := (Rows[0].Bytes + 1023) div 1024;
+      Rep.BeginTable([Tx('Class'), Tx('Unit'), Tx('#Instances'), '=KB'], Biggest);
+      for i := 0 to Min(High(Rows), MAX_GROUPS - 1) do
+        Rep.Row([Rows[i].Name, Rows[i].UnitName, IntToStr(Rows[i].Count),
+          IntToStr((Rows[i].Bytes + 1023) div 1024)]);
+      Rep.EndTable;
+    end;
+    WriteTimeline;
+
+    if FBackend.Count > 0 then
+    begin
+      N := 0;
+      for H in FBackend do
+        Inc(N, Ord(H.IsError));
+      Rep.Heading(Tx('HTTP requests'), riHttp, FBackend.Count, N);
+      for H in FBackend do
+      begin
+        // yalniz numarasi degisen adresler tek satirda toplanir
+        Url := MaskUrl(H.Url);
+        Collect(H.Method + ' ' + Url, Url, H.Method, H.DurationMs, H.IsError);
+      end;
+      WriteGroups(Tx('Address'), Tx('Method'), SLOW_REQUEST_MS, False);
+      WriteSlowRequests;
+    end;
+
+    if FSql.Count > 0 then
+    begin
+      N := 0;
+      for Q in FSql do
+        Inc(N, Ord(Q.IsError));
+      Rep.Heading(Tx('SQL queries'), riSql, FSql.Count, N);
+      for Q in FSql do
+      begin
+        Pattern := FlatSql(Q.Sql, False);
+        Collect(Q.Source + '|' + Pattern, Pattern, Q.Source, Q.DurationMs, Q.IsError,
+          Q.Rows, Q.RepeatNo);
+      end;
+      WriteGroups(Tx('Query'), Tx('Source'), SLOW_SQL_MS, True);
+      WriteSlowQueries;
+    end;
+    WriteEvents;
+    if (FBackend.Count >= MAX_ROWS) or (FSql.Count >= MAX_ROWS) then
+      Rep.Paragraph(Format(Tx('The panel keeps at most the last %d requests and %0:d queries.'), [MAX_ROWS]));
+    Rep.SaveTo(AFileName);
+  finally
+    Groups.Free;
+    Rep.Free;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.HandlePipeLine(const ALine: string);
+var
+  J: TJSONObject;
+  V: TJSONValue;
+  Kind: string;
+  Entry: TBackendEntry;
+  Q: TSqlEntry;
+begin
+  V := TJSONObject.ParseJSONValue(ALine);
+  if not (V is TJSONObject) then
+  begin
+    V.Free;
+    Exit;
+  end;
+  J := TJSONObject(V);
+  try
+    Kind := J.GetValue<string>('kind', '');
+    if Kind = 'sql' then
+    begin
+      Q := TSqlEntry.Create;
+      Q.TimeStr := J.GetValue<string>('t', '');
+      Q.Source := J.GetValue<string>('src', '');
+      Q.Sql := J.GetValue<string>('sql', '');
+      Q.Params := J.GetValue<string>('params', '');
+      Q.DurationMs := J.GetValue<Double>('dur', -1);
+      Q.Rows := J.GetValue<Integer>('rows', -1);
+      Q.Error := J.GetValue<string>('err', '');
+      AddSqlEntry(Q);
+      Exit;
+    end;
+    if Kind <> 'http' then
+      Exit;
+    Entry := TBackendEntry.Create;
+    Entry.TimeStr := J.GetValue<string>('t', '');
+    Entry.Method := J.GetValue<string>('method', '');
+    Entry.Url := J.GetValue<string>('url', '');
+    Entry.Status := J.GetValue<Integer>('status', 0);
+    Entry.DurationMs := J.GetValue<Integer>('dur', 0);
+    Entry.RequestBody := J.GetValue<string>('req', '');
+    Entry.ResponseBody := J.GetValue<string>('resp', '');
+    Entry.Error := J.GetValue<string>('err', '');
+    AddBackendEntry(Entry);
+  finally
+    J.Free;
+  end;
+end;
+
+{ Kayit geldigi an grafiklerdeki son ornege nokta koyar }
+procedure TBarutAliDiagToolForm.MarkIssue(AError: Boolean; const AText: string);
+var
+  Issue: TDiagIssue;
+begin
+  if FPaused or (FSampler.Pid = 0) then
+    Exit; // grafik ilerlemiyor, son ornek bu ana ait degil
+  if AError then
+    Issue := diError
+  else
+    Issue := diWarning;
+  FCpuGraph.MarkIssue(Issue, AText);
+  FMemGraph.MarkIssue(Issue, AText);
+end;
+
+function HttpNote(AEntry: TBackendEntry): string;
+begin
+  if AEntry.Error <> '' then
+    Result := Tx('ERROR')
+  else
+    Result := IntToStr(AEntry.Status);
+  Result := Format('%s, %d ms: %s %s', [Result, AEntry.DurationMs,
+    AEntry.Method, AEntry.Url]);
+end;
+
+procedure TBarutAliDiagToolForm.AddBackendEntry(AEntry: TBackendEntry);
+var
+  Last: TListItem;
+begin
+  AEntry.Tick := GetTickCount64;
+  AEntry.Arrived := Now;
+  FTimelineDirty := True;
+  Inc(FHttpCount);
+  Inc(FHttpMs, AEntry.DurationMs);
+  if AEntry.IsError then
+    Inc(FHttpErrors);
+  if AEntry.IsError or AEntry.IsSlow then
+    MarkIssue(AEntry.IsError, HttpNote(AEntry));
+  FBackend.Add(AEntry); // sahiplik listede
+  if not FPaused and BackendVisible(AEntry) then
+    ShowBackendEntry(AEntry);
+  if FBackend.Count > MAX_ROWS then
+  begin
+    // en eski kayit listede gorunuyorsa en alttadir; kayittan once satir silinir
+    if lvBackend.Items.Count > 0 then
+    begin
+      Last := lvBackend.Items[lvBackend.Items.Count - 1];
+      if Last.Data = FBackend[0] then
+        Last.Delete;
+    end;
+    FBackend.Delete(0);
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.ShowBackendEntry(AEntry: TBackendEntry);
+var
+  Item: TListItem;
+begin
+  Item := lvBackend.Items.Insert(0);
+  Item.Data := AEntry;
+  Item.Caption := AEntry.TimeStr;
+  Item.SubItems.Add(AEntry.Method);
+  Item.SubItems.Add(AEntry.Url);
+  if AEntry.Error <> '' then
+    Item.SubItems.Add(Tx('ERROR'))
+  else
+    Item.SubItems.Add(IntToStr(AEntry.Status));
+  Item.SubItems.Add(IntToStr(AEntry.DurationMs));
+end;
+
+{ Cizelgenin istekleri }
+function TBarutAliDiagToolForm.Requests(const AFilter: string): TArray<TDiagRequest>;
+var
+  E: TBackendEntry;
+  R: TDiagRequest;
+  Path: string;
+begin
+  Result := nil;
+  for E in FBackend do
+  begin
+    if not E.Matches(AFilter) then
+      Continue;
+    R := Default(TDiagRequest);
+    R.Id := E;
+    R.Name := E.Method + ' ' + E.Url;
+    Path := E.Url.Split(['?'])[0];
+    Path := TRegEx.Replace(Path, '^\w+://[^/]*/?', '');
+    if Path = '' then
+      Path := E.Url;
+    R.Path := Path;
+    if SameText(E.Method, 'GET') = False then
+      R.Path := E.Method + ' ' + Path;
+    R.Status := IfThen(E.Error <> '', Tx('ERROR'), IntToStr(E.Status));
+    R.EndMs := E.EndMs;
+    R.StartMs := R.EndMs - Max(0, E.DurationMs);
+    if E.IsError then
+      R.Issue := diError
+    else if E.IsSlow then
+      R.Issue := diWarning;
+    Result := Result + [R];
+  end;
+end;
+
+{ Arama cizelgeyi de suzer; 'Yalniz hata / yavas' suzmez, siranin tamami gorunmeli }
+procedure TBarutAliDiagToolForm.RefreshTimeline;
+begin
+  FTimelineDirty := False;
+  FTimeline.SetRequests(Requests(Trim(edFilter.Text)));
+end;
+
+{ Cizelgede cift tiklanan istegi Backend sekmesinde acar }
+procedure TBarutAliDiagToolForm.TimelineOpen(Sender: TObject);
+var
+  Item: TListItem;
+  Id: Pointer;
+begin
+  Id := FTimeline.HoverId;
+  Item := lvBackend.FindData(0, Id, True, False);
+  if (Item = nil) and chkIssues.Checked then
+  begin
+    chkIssues.Checked := False; // istek suzuldugu icin listede yok
+    Item := lvBackend.FindData(0, Id, True, False);
+  end;
+  if Item = nil then
+    Exit;
+  pcTabs.ActivePage := tsBackend;
+  pcTabsChange(nil);
+  lvBackend.Selected := Item;
+  Item.Focused := True;
+  Item.MakeVisible(False);
+  lvBackend.SetFocus;
+end;
+
+procedure TBarutAliDiagToolForm.lvBackendSelectItem(Sender: TObject;
+  Item: TListItem; Selected: Boolean);
+var
+  E: TBackendEntry;
+  SB: TStringBuilder;
+begin
+  if not Selected or (Item = nil) or (Item.Data = nil) then
+    Exit;
+  E := TBackendEntry(Item.Data);
+  SB := TStringBuilder.Create;
+  try
+    SB.Append(E.Method).Append(' ').AppendLine(E.Url);
+    SB.Append('Status: ').Append(E.Status)
+      .Append(Tx('   Duration: ')).Append(E.DurationMs).AppendLine(' ms');
+    if E.Error <> '' then
+      SB.Append(Tx('Error: ')).AppendLine(E.Error);
+    SB.AppendLine('');
+    SB.AppendLine(Tx('--- Request ---'));
+    SB.AppendLine(E.RequestBody);
+    SB.AppendLine(Tx('--- Response ---'));
+    SB.AppendLine(E.ResponseBody);
+    mmDetail.Text := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+{ Hatali satiri kirmizi, uyari satirini turuncu yazar }
+procedure TBarutAliDiagToolForm.MarkRow(Sender: TCustomListView; AError,
+  AWarning: Boolean);
+begin
+  if not (AError or AWarning) then
+    Exit;
+  // yazi rengi degisince liste satir zeminini Canvas'tan alir; verilmezse beyaz kalir
+  Sender.Canvas.Brush.Color := FListBack;
+  if AError then
+    Sender.Canvas.Font.Color := $004050E0
+  else
+    Sender.Canvas.Font.Color := $000090E0;
+end;
+
+procedure TBarutAliDiagToolForm.lvBackendCustomDrawItem(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+begin
+  DefaultDraw := True;
+  if Item.Data <> nil then
+    MarkRow(Sender, TBackendEntry(Item.Data).IsError,
+      TBackendEntry(Item.Data).IsSlow);
+end;
+
+{ ---- SQL ---- }
+
+procedure TBarutAliDiagToolForm.AddSqlEntry(AEntry: TSqlEntry);
+var
+  Key: string;
+  R: TSqlRepeat;
+  Last: TListItem;
+begin
+  AEntry.Tick := GetTickCount64;
+  Inc(FSqlCount);
+  if AEntry.IsError then
+    Inc(FSqlErrors);
+  if AEntry.DurationMs > 0 then
+    FSqlMs := FSqlMs + AEntry.DurationMs;
+
+  Key := AEntry.Source + '|' + FlatSql(AEntry.Sql, False);
+  if not FSqlRepeats.TryGetValue(Key, R) or
+     (GetTickCount64 - R.LastTick > REPEAT_WINDOW_MS) then
+    R.Count := 0;
+  Inc(R.Count);
+  R.LastTick := GetTickCount64;
+  if FSqlRepeats.Count > 2000 then
+    FSqlRepeats.Clear;
+  FSqlRepeats.AddOrSetValue(Key, R);
+  AEntry.RepeatNo := R.Count;
+  if AEntry.IsError then
+    MarkIssue(True, Tx('SQL error: ') + Copy(FlatSql(AEntry.Sql, True), 1, 120))
+  else if AEntry.IsSlow then
+    MarkIssue(False, Format('SQL %.0f ms: %s', [AEntry.DurationMs,
+      Copy(FlatSql(AEntry.Sql, True), 1, 120)]))
+  else if AEntry.RepeatNo = REPEAT_LIMIT then
+    MarkIssue(False, Format('SQL ×%d: %s', [REPEAT_LIMIT,
+      Copy(FlatSql(AEntry.Sql, True), 1, 120)]));
+
+  FSql.Add(AEntry); // sahiplik listede
+  if not FPaused and SqlVisible(AEntry) then
+    ShowSqlEntry(AEntry);
+  if FSql.Count > MAX_ROWS then
+  begin
+    // en eski kayit listede gorunuyorsa en alttadir; kayittan once satir silinir
+    if lvSql.Items.Count > 0 then
+    begin
+      Last := lvSql.Items[lvSql.Items.Count - 1];
+      if Last.Data = FSql[0] then
+        Last.Delete;
+    end;
+    FSql.Delete(0);
+  end;
+
+  if AEntry.RepeatNo = REPEAT_LIMIT then
+    AddEvent(EVENT_REPEAT, Format('%s: %s',
+      [AEntry.Source, Copy(FlatSql(AEntry.Sql, True), 1, 200)]));
+end;
+
+function DurationText(AMs: Double): string;
+begin
+  if AMs < 0 then
+    Result := '-'
+  else if AMs < 10 then
+    Result := FormatFloat('0.0', AMs)
+  else
+    Result := FormatFloat('0', AMs);
+end;
+
+function RowsText(ARows: Integer): string;
+begin
+  if ARows < 0 then
+    Result := '-'
+  else
+    Result := IntToStr(ARows);
+end;
+
+procedure TBarutAliDiagToolForm.ShowSqlEntry(AEntry: TSqlEntry);
+var
+  Item: TListItem;
+begin
+  Item := lvSql.Items.Insert(0);
+  Item.Data := AEntry;
+  Item.Caption := AEntry.TimeStr;
+  if AEntry.IsError then
+    Item.SubItems.Add(Tx('ERROR'))
+  else
+    Item.SubItems.Add(DurationText(AEntry.DurationMs));
+  Item.SubItems.Add(RowsText(AEntry.Rows));
+  if AEntry.IsRepeated then
+    Item.SubItems.Add('×' + IntToStr(AEntry.RepeatNo))
+  else
+    Item.SubItems.Add('');
+  // liste satiri en cok 259 karakter gosterir
+  Item.SubItems.Add(Copy(FlatSql(AEntry.Sql, True), 1, 250));
+  Item.SubItems.Add(AEntry.Source);
+end;
+
+procedure TBarutAliDiagToolForm.lvSqlSelectItem(Sender: TObject; Item: TListItem;
+  Selected: Boolean);
+var
+  E: TSqlEntry;
+  SB: TStringBuilder;
+begin
+  if not Selected or (Item = nil) or (Item.Data = nil) then
+    Exit;
+  E := TSqlEntry(Item.Data);
+  SB := TStringBuilder.Create;
+  try
+    SB.Append(E.Source).Append(Tx('   Duration: ')).Append(DurationText(E.DurationMs))
+      .Append(Tx(' ms   Rows: ')).AppendLine(RowsText(E.Rows));
+    if E.IsRepeated then
+      SB.Append(Tx('Ran ')).Append(E.RepeatNo)
+        .AppendLine(Tx(' times in a row; the query may be inside a loop.'));
+    if E.Error <> '' then
+      SB.Append(Tx('Error: ')).AppendLine(E.Error);
+    SB.AppendLine('');
+    SB.AppendLine(AdjustLineBreaks(E.Sql));
+    if E.Params <> '' then
+    begin
+      SB.AppendLine('');
+      SB.AppendLine(Tx('--- Parameters ---'));
+      SB.AppendLine(AdjustLineBreaks(E.Params));
+    end;
+    mmSql.Text := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvSqlCustomDrawItem(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+begin
+  DefaultDraw := True;
+  if Item.Data <> nil then
+    MarkRow(Sender, TSqlEntry(Item.Data).IsError,
+      TSqlEntry(Item.Data).IsSlow or TSqlEntry(Item.Data).IsRepeated);
+end;
+
+{ ---- Donma ---- }
+
+procedure TBarutAliDiagToolForm.StopFreezeWatch;
+begin
+  FreeAndNil(FFreeze);
+  FFreezeShown := False;
+end;
+
+{ Durma anini kaydeder. Bu ani iceren sureler donma sayilmaz. }
+procedure TBarutAliDiagToolForm.CheckDebuggerStop;
+var
+  DebugSvc: IOTADebuggerServices;
+  Proc: IOTAProcess;
+begin
+  if not Supports(BorlandIDEServices, IOTADebuggerServices, DebugSvc) then
+    Exit;
+  try
+    Proc := DebugSvc.CurrentProcess;
+    // surecin bitmesi durus degildir; donmusken kapanan program kaydedilmeli
+    if (Proc <> nil) and (Proc.ProcessState in [psStopping, psStopped, psFault,
+      psResFault, psException]) then
+      FLastStop := GetTickCount64;
+  except
+    // surec henuz hazir degil
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.FreezeTick(Sender: TObject);
+var
+  T, Start: UInt64;
+begin
+  CheckError;
+  CheckHeap;
+  if FFreeze = nil then
+    Exit;
+  T := GetTickCount64;
+  { IDE'nin kendisi takildiysa debug olaylari islenmemis, program da bu yuzden
+    beklemis olabilir }
+  if T - FLastPoll > 200 then
+  begin
+    var Stall: TStall;
+    Stall.StartTick := FLastPoll;
+    Stall.EndTick := T;
+    FStalls := FStalls + [Stall];
+    if Length(FStalls) > 100 then
+      Delete(FStalls, 0, 50);
+  end;
+  FLastPoll := T;
+  CheckDebuggerStop;
+  ReportFreezes(False);
+  ResolveJobs(False);
+
+  Start := FFreeze.CurrentStart;
+  if (Start <> 0) and (FLastStop < Start) and (T >= Start + UInt64(FFreezeLimit)) then
+  begin
+    FFreezeShown := True;
+    lblStatus.Caption := Format(Tx('Not responding (%.1f s): %s'),
+      [(T - Start) / 1000, FSampler.ExeName]);
+  end
+  else if FFreezeShown then
+  begin
+    FFreezeShown := False;
+    ShowWatching;
+  end;
+end;
+
+{ Biten donmalari yazar. Donmaya yol acan istegin kaydi biraz sonra gelebilir;
+  AAll False ise bunun icin kisa sure beklenir. }
+procedure TBarutAliDiagToolForm.ReportFreezes(AAll: Boolean);
+var
+  F: TFreeze;
+  T: UInt64;
+  EndTime: TDateTime;
+  Detail: string;
+  Facts: TFreezeFacts;
+  E: TEventEntry;
+begin
+  if FFreeze = nil then
+    Exit;
+  FFreezes.AddRange(FFreeze.TakeDone);
+  T := GetTickCount64;
+  while (FFreezes.Count > 0) and (AAll or (T >= FFreezes[0].EndTick + 400)) do
+  begin
+    F := FFreezes[0];
+    FFreezes.Delete(0);
+    if FLastStop >= F.StartTick then
+      Continue; // breakpoint, adimlama veya exception durusu
+    if not F.Closed and (F.DurationMs - StallMs(F) < FFreezeLimit) then
+      Continue;
+    Inc(FFreezeCount);
+    Inc(FFreezeMs, F.DurationMs);
+    Detail := FreezeDetail(F, Facts);
+    AddEvent(EVENT_FREEZE, Detail, F.DurationMs);
+    E := FEvents.Last;
+    E.Facts := Facts;
+    FEvents[FEvents.Count - 1] := E;
+    if F.Samples <> nil then
+      FHotJobs.Add(THotJob.Create(F, FEventId));
+    EndTime := Now - (T - F.EndTick) / MSecsPerDay;
+    FCpuGraph.MarkFreeze(EndTime - F.DurationMs / MSecsPerDay, EndTime);
+    FMemGraph.MarkFreeze(EndTime - F.DurationMs / MSecsPerDay, EndTime);
+  end;
+end;
+
+function TBarutAliDiagToolForm.FreezeDetail(const AFreeze: TFreeze;
+  out AFacts: TFreezeFacts): string;
+
+  function Overlaps(ATick: UInt64; ADuration: Double): Boolean;
+  begin
+    Result := (ADuration > 0) and (ATick >= AFreeze.StartTick) and
+      (ATick - Min(ADuration, ATick) <= AFreeze.EndTick);
+  end;
+
+var
+  i, N: Integer;
+  Http: TBackendEntry;
+  Q: TSqlEntry;
+begin
+  AFacts := Default(TFreezeFacts);
+  AFacts.Cpu := AFreeze.CpuPercent;
+  AFacts.Closed := AFreeze.Closed;
+  Result := FreezeText(AFreeze.DurationMs);
+  if AFacts.State <> '' then
+    Result := Result + ', ' + AFacts.State;
+  if not AFacts.Closed and (AFacts.Cpu >= 0) then
+    Result := Result + Format(' (CPU %%%d)', [AFacts.Cpu]);
+
+  N := 0;
+  Http := nil;
+  for i := FBackend.Count - 1 downto 0 do
+  begin
+    if FBackend[i].Tick < AFreeze.StartTick then
+      Break;
+    if Overlaps(FBackend[i].Tick, FBackend[i].DurationMs) then
+    begin
+      Inc(N);
+      if (Http = nil) or (FBackend[i].DurationMs > Http.DurationMs) then
+        Http := FBackend[i];
+    end;
+  end;
+  if Http <> nil then
+  begin
+    AFacts.HttpCount := N;
+    AFacts.HttpMs := Http.DurationMs;
+    AFacts.Http := Http.Method + ' ' + Http.Url;
+    Result := Result + Format(Tx('; meanwhile %d HTTP requests, longest %d ms: %s'),
+      [N, AFacts.HttpMs, AFacts.Http]);
+  end;
+
+  N := 0;
+  Q := nil;
+  for i := FSql.Count - 1 downto 0 do
+  begin
+    if FSql[i].Tick < AFreeze.StartTick then
+      Break;
+    if Overlaps(FSql[i].Tick, FSql[i].DurationMs) then
+    begin
+      Inc(N);
+      if (Q = nil) or (FSql[i].DurationMs > Q.DurationMs) then
+        Q := FSql[i];
+    end;
+  end;
+  if Q <> nil then
+  begin
+    AFacts.SqlCount := N;
+    AFacts.SqlMs := Round(Q.DurationMs);
+    AFacts.Sql := Copy(FlatSql(Q.Sql, False), 1, 120);
+    Result := Result + Format(Tx('; %d queries, longest %d ms: %s'), [N, AFacts.SqlMs, AFacts.Sql]);
+  end;
+end;
+
+{ Bekleyen donmalarin kod satirlarini bulur. AAll: surec bitti; beklemeden,
+  o ana kadar cevrilen adreslerle bitirilir }
+procedure TBarutAliDiagToolForm.ResolveJobs(AAll: Boolean);
+var
+  J: THotJob;
+begin
+  while FHotJobs.Count > 0 do
+  begin
+    J := FHotJobs[0];
+    if not AAll and not FHotspots.Resolve(FSampler.Pid, J, 25) then
+      Exit;
+    SetEventLines(J.EventId, FHotspots.Analyze(J.Freeze));
+    FHotJobs.Delete(0);
+    if not AAll then
+      Exit;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.SetEventLines(AEventId: Integer;
+  const ALines: THotLines);
+var
+  i, Main: Integer;
+  E: TEventEntry;
+  Item: TListItem;
+begin
+  i := FindEvent(AEventId);
+  if (i < 0) or (ALines = nil) then
+    Exit;
+  E := FEvents[i];
+  E.Lines := ALines;
+  Main := MainLine(ALines, E.Ms);
+  if Main >= 0 then
+    E.Detail := TrimRight(Format(Tx('%s; most time at line %s (%d%%) %s'), [E.Detail,
+      ALines[Main].Location, Min(100, ALines[Main].Ms * 100 div E.Ms),
+      ALines[Main].Routine]));
+  FEvents[i] := E;
+  for Item in lvEvents.Items do
+    if Integer(NativeInt(Item.Data)) = AEventId then
+    begin
+      Item.SubItems[1] := E.Detail;
+      if Item.Selected then
+        ShowHotLines(AEventId);
+      Break;
+    end;
+end;
+
+{ Donma suresince Delphi'nin kendisinin takildigi sure. O sirada debug olaylari
+  islenmez, program da bu yuzden beklemis olabilir. }
+function TBarutAliDiagToolForm.StallMs(const AFreeze: TFreeze): Integer;
+var
+  S: TStall;
+  A, B: UInt64;
+begin
+  Result := 0;
+  for S in FStalls do
+  begin
+    A := Max(S.StartTick, AFreeze.StartTick);
+    B := Min(S.EndTick, AFreeze.EndTick);
+    if B > A then
+      Inc(Result, Integer(B - A));
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.SetFreezeLimit(AValue: Integer);
+var
+  i: Integer;
+begin
+  FFreezeLimit := AValue;
+  if FFreeze <> nil then
+    FFreeze.Limit := AValue;
+  for i := 0 to High(FREEZE_LIMITS) do
+    if FREEZE_LIMITS[i] = AValue then
+      cbFreeze.ItemIndex := i;
+  UpdateLegendHint;
+end;
+
+procedure TBarutAliDiagToolForm.cbFreezeChange(Sender: TObject);
+begin
+  if cbFreeze.ItemIndex < 0 then
+    Exit;
+  SetFreezeLimit(FREEZE_LIMITS[cbFreeze.ItemIndex]);
+  SaveFreezeLimit(FFreezeLimit);
+end;
+
+procedure TBarutAliDiagToolForm.UpdateLegendHint;
+begin
+  FLegend.Hint := Format(
+    Tx('Orange dot: HTTP request of %d ms or more, query of %d ms or more, or a query run %d times in a row'#13#10) +
+    Tx('Red dot: failed HTTP request, failed query or an exception Delphi stopped on'#13#10) +
+    Tx('Red band: the program did not respond for more than %d ms'#13#10) +
+    Tx('Orange line: start of a measurement, dashed: its end (measurement number on top)'#13#10) +
+    Tx('Red GDI/USER count: close to the Windows limit of 10000'#13#10) +
+    Tx('In the lists an orange row is slow, repeated or a freeze; a red row is an error'),
+    [SLOW_REQUEST_MS, SLOW_SQL_MS, REPEAT_LIMIT, FFreezeLimit]);
+end;
+
+{ ---- Donma satirlari ---- }
+
+function TBarutAliDiagToolForm.FindEvent(AId: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := FEvents.Count - 1 downto 0 do
+    if FEvents[i].Id = AId then
+      Exit(i);
+  Result := -1;
+end;
+
+{ Olayin satirlarini alttaki listeye yazar; satiri yoksa liste gizlenir }
+procedure TBarutAliDiagToolForm.ShowHotLines(AEventId: Integer);
+var
+  i: Integer;
+  E: TEventEntry;
+  L: THotLine;
+  Item: TListItem;
+  Show: Boolean;
+begin
+  if (AEventId <> 0) and (AEventId = FHotEvent) then
+    Exit;
+  FHotEvent := 0;
+  i := -1;
+  if AEventId <> 0 then
+    i := FindEvent(AEventId);
+  Show := (i >= 0) and (FEvents[i].Lines <> nil);
+  lvHot.Items.BeginUpdate;
+  try
+    lvHot.Items.Clear;
+    if Show then
+    begin
+      E := FEvents[i];
+      FHotEvent := AEventId;
+      for L in E.Lines do
+      begin
+        Item := lvHot.Items.Add;
+        Item.Caption := IntToStr(L.Ms);
+        Item.SubItems.Add(Format('%%%d', [Min(100, L.Ms * 100 div Max(1, E.Ms))]));
+        Item.SubItems.Add(StringOfChar(' ', L.Depth * 3) + L.Location);
+        Item.SubItems.Add(L.Routine);
+        Item.SubItems.Add(L.Inside);
+      end;
+    end;
+  finally
+    lvHot.Items.EndUpdate;
+  end;
+  if lvHot.Visible <> Show then
+  begin
+    if Show then // kisa panelde olay listesini ezmesin
+      lvHot.Height := Min(lvHot.Height, tsEvents.ClientHeight div 2);
+    lvHot.Visible := Show;
+    splHot.Visible := Show;
+    if Show then
+      splHot.Top := lvHot.Top - splHot.Height; // ayirici listenin ustunde kalsin
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvEventsSelectItem(Sender: TObject;
+  Item: TListItem; Selected: Boolean);
+begin
+  if Selected and (Item <> nil) then
+    ShowHotLines(Integer(NativeInt(Item.Data)));
+end;
+
+procedure TBarutAliDiagToolForm.lvEventsDblClick(Sender: TObject);
+var
+  i, Main: Integer;
+begin
+  if lvEvents.Selected = nil then
+    Exit;
+  i := FindEvent(Integer(NativeInt(lvEvents.Selected.Data)));
+  if (i < 0) or (FEvents[i].Lines = nil) then
+    Exit;
+  Main := Max(0, MainLine(FEvents[i].Lines, FEvents[i].Ms));
+  OpenSource(FEvents[i].Lines[Main].FileName, FEvents[i].Lines[Main].Line);
+end;
+
+procedure TBarutAliDiagToolForm.lvHotDblClick(Sender: TObject);
+var
+  i, N: Integer;
+begin
+  if lvHot.Selected = nil then
+    Exit;
+  N := lvHot.Selected.Index;
+  i := FindEvent(FHotEvent);
+  if (i >= 0) and (N < Length(FEvents[i].Lines)) then
+    OpenSource(FEvents[i].Lines[N].FileName, FEvents[i].Lines[N].Line);
+end;
+
+procedure TBarutAliDiagToolForm.lvEventsCustomDrawItem(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+begin
+  DefaultDraw := True;
+  if Item.SubItems.Count > 0 then
+    MarkRow(Sender, Item.SubItems[0] = EVENT_ERROR,
+      Item.SubItems[0] = EVENT_FREEZE);
+end;
+
+{ ---- Hatalar ---- }
+
+procedure TBarutAliDiagToolForm.CheckError;
+var
+  E: TCaughtError;
+begin
+  if (FCatcher <> nil) and FCatcher.Poll(E) then
+    AddError(E);
+end;
+
+function OneLine(const AText: string): string;
+begin
+  Result := Trim(StringReplace(StringReplace(AText, #13, '', [rfReplaceAll]),
+    #10, ' ', [rfReplaceAll]));
+end;
+
+procedure TBarutAliDiagToolForm.AddError(const AError: TCaughtError);
+var
+  i: Integer;
+  E: TErrorEntry;
+  Where: string;
+begin
+  E := nil;
+  for i := FErrors.Count - 1 downto 0 do
+    if (FErrors[i].Error.ErrorClass = AError.ErrorClass) and
+       (FErrors[i].Error.Message = AError.Message) and
+       (FErrors[i].Error.Location = AError.Location) then
+    begin
+      E := FErrors.ExtractAt(i);
+      Break;
+    end;
+  if E = nil then
+    E := TErrorEntry.Create;
+  E.Error := AError;
+  E.LastTime := FormatDateTime('hh:nn:ss', Now);
+  Inc(E.Count);
+  FErrors.Add(E);
+
+  Where := AError.Location;
+  if Where <> '' then
+    Where := ' (' + Where + ')';
+  AddEvent(EVENT_ERROR, AError.ErrorClass + ': ' + OneLine(AError.Message) + Where);
+  MarkIssue(True, AError.ErrorClass + Where + ': ' + OneLine(AError.Message));
+  if not FPaused then
+    RebuildErrors;
+  if FErrors.Count > MAX_ROWS then
+  begin
+    lvErrors.Items.Clear; // Item.Data silinen kaydi gostermesin
+    FErrors.Delete(0);
+    RebuildErrors;
+  end;
+end;
+
+{ Tekrarlayan hata basa tasindigi icin liste her seferinde yeniden kurulur }
+procedure TBarutAliDiagToolForm.RebuildErrors;
+var
+  i: Integer;
+  E, Selected: TErrorEntry;
+  Item: TListItem;
+begin
+  Selected := nil;
+  if lvErrors.Selected <> nil then
+    Selected := TErrorEntry(lvErrors.Selected.Data);
+  lvErrors.Items.BeginUpdate;
+  try
+    lvErrors.Items.Clear;
+    for i := FErrors.Count - 1 downto 0 do
+    begin
+      E := FErrors[i];
+      if not E.Matches(Trim(edFilter.Text)) then
+        Continue;
+      Item := lvErrors.Items.Add;
+      Item.Data := E;
+      Item.Caption := E.LastTime;
+      Item.SubItems.Add(IntToStr(E.Count));
+      Item.SubItems.Add(E.Error.ErrorClass);
+      Item.SubItems.Add(E.Error.Location);
+      Item.SubItems.Add(OneLine(E.Error.Message));
+      if E = Selected then
+        Item.Selected := True;
+    end;
+  finally
+    lvErrors.Items.EndUpdate;
+  end;
+  if FErrors.Count > 0 then
+    tsErrors.Caption := Format(Tx('Errors (%d)'), [FErrors.Count])
+  else
+    tsErrors.Caption := Tx('Errors');
+end;
+
+procedure TBarutAliDiagToolForm.lvErrorsSelectItem(Sender: TObject;
+  Item: TListItem; Selected: Boolean);
+var
+  E: TErrorEntry;
+  F: TStackFrame;
+  SB: TStringBuilder;
+begin
+  if not Selected or (Item = nil) or (Item.Data = nil) then
+    Exit;
+  E := TErrorEntry(Item.Data);
+  SB := TStringBuilder.Create;
+  try
+    SB.AppendLine(E.Error.ErrorClass);
+    SB.AppendLine(E.Error.Message);
+    SB.AppendLine(Format(Tx('Times: %d   Thread: %u'), [E.Count, E.Error.ThreadId]));
+    SB.AppendLine('');
+    SB.AppendLine(Tx('--- Call stack ---'));
+    for F in E.Error.Frames do
+      if F.FileName <> '' then
+        SB.AppendLine(Format('%s  %s:%d', [F.Name, ExtractFileName(F.FileName), F.Line]))
+      else
+        SB.AppendLine(F.Name);
+    mmErrors.Text := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvErrorsDblClick(Sender: TObject);
+var
+  E: TErrorEntry;
+begin
+  if (lvErrors.Selected = nil) or (lvErrors.Selected.Data = nil) then
+    Exit;
+  E := TErrorEntry(lvErrors.Selected.Data);
+  if E.Error.Source >= 0 then
+    OpenSource(E.Error.Frames[E.Error.Source].FileName,
+      E.Error.Frames[E.Error.Source].Line);
+end;
+
+procedure TBarutAliDiagToolForm.OpenSource(const AFileName: string; ALine: Integer);
+var
+  Actions: IOTAActionServices;
+  Editors: IOTAEditorServices;
+  Pos: TOTAEditPos;
+begin
+  if not FileExists(AFileName) or
+     not Supports(BorlandIDEServices, IOTAActionServices, Actions) or
+     not Actions.OpenFile(AFileName) then
+    Exit;
+  if Supports(BorlandIDEServices, IOTAEditorServices, Editors) and
+     (Editors.TopView <> nil) and
+     SameFileName(Editors.TopView.Buffer.FileName, AFileName) then
+  begin
+    Pos.Line := ALine;
+    Pos.Col := 1;
+    Editors.TopView.CursorPos := Pos;
+    Editors.TopView.MoveViewToCursor;
+    Editors.TopView.Paint;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.TimerTick(Sender: TObject);
+begin
+  if FTimelineDirty and not FPaused and (pcTabs.ActivePage = tsTimeline) then
+    RefreshTimeline;
+  RepairDrawing;
+  if FSampler.Pid = 0 then
+  begin
+    // bagli degilsek calisan debug sureci var mi diye dene (sessiz retry)
+    TryAttachCurrentProcess;
+    Exit;
+  end;
+  if not TakeSample(True) then
+    DetachProcess(FSampler.Pid) // surec kapanmis
+  else if FMeasure.Active then
+    UpdateMeasureButton;
+end;
+
+end.

@@ -1,0 +1,142 @@
+# BarutAli Diagnostic Tool
+
+[English](README.md) | Türkçe
+
+Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama paneli. Debug edilen programın CPU, bellek ve kaynak kullanımını, donmaları ve nerede donduğunu, exception'ları, bellekte artan sınıfları, HTTP isteklerini ve SQL sorgularını tek panelde gösterir.
+
+![BarutAli Diagnostic Tool](icons/app-icon.svg)
+
+## Özellikler
+
+- **Canlı CPU ve bellek grafiği**: Skia ile çizilir, 1 sn örnekleme, son 10 dakika. Fareyi üzerinde gezdirince o anın değeri görünür. Ölçek kendiliğinden ayarlanır, IDE temasına uyar.
+- **Kaynak sayaçları**: GDI, USER, handle ve thread sayısı; yanında sürece bağlanıldığından beri artış. Artış sürüyorsa sızıntı işaretidir. GDI ve USER 8000'i geçince kırmızı olur (Windows sınırı 10000).
+- **Ölçüm**: "Ölçümü başlat", işlemi yap, "Ölçümü bitir". Aradaki süre, bellek, handle, GDI, USER, thread, HTTP isteği, sorgu sayısı, toplam sorgu süresi, hata ve donma farkı Ölçümler sekmesine yazılır; grafikte numaralı çizgiyle işaretlenir.
+- **Ölçüm karşılaştırma**: Yeni ölçüm bir öncekiyle kendiliğinden karşılaştırılır; başka ikisi için Ctrl ile seçin. Azalan değerler yeşil, artanlar turuncu görünür; %5'ten küçük farklar renklendirilmez. Ölçümler program yeniden başlasa da listede kalır, Delphi kapanınca silinir. Ölçümler birbirinin aynısı çıkmaz: karar vermeden önce aynı işlemi birkaç kez ölçün.
+- **HTML rapor**: "Rapor..." düğmesi paneldeki kayıtları tek dosyaya yazar: özet, bilgisayar bilgileri, karşılaştırma, ölçümler, CPU, bellek ve kaynak sayacı (GDI, USER, handle, thread) grafikleri, donmalar ve kod satırları, hatalar, bellekteki sınıflar, istek çizelgesi (son 40 grup), istek ve sorguların toplamları, yavaş veya hatalı olanlar tek tek, olaylar. İstek ve yanıt gövdeleri, adres parametreleri ve sorgu değerleri rapora yazılmaz. Hata mesajları yazılır; dosyayı göndermeden önce onlara bakın. Raporda açık/koyu tema düğmesi, bölümler arasında gezdiren menü ve grafiklerde farenin üzerindeki anın değeri vardır. Bilgisayar bölümünde bilgisayar adı, Windows, işlemci, bellek, ekran kartı, ekranlar, disk ve Delphi sürümü yazar; Windows kullanıcı adı, IP ve seri numarası yazılmaz.
+- **Renk açıklaması**: Grafiklerin altındaki satır işaretlerin anlamını gösterir; fareyi üzerine getirince sınırlar da yazar.
+- **Grafik noktaları**: Yavaş veya tekrarlayan kayıtlar turuncu, hatalı HTTP ve SQL kayıtları ile exception'lar kırmızı noktayla grafikte görünür. Fareyi noktaya getirince kaydın özeti çıkar; aynı saniyedekiler tek noktada birleşir (`+2` gibi). Nokta, kaydın panele geldiği, yani isteğin bittiği andır.
+- **Çizelge sekmesi**: HTTP isteklerinin zaman çizelgesi. Yarım saniyeden uzun ara vermeden gelen istekler tek grupta toplanır; bu genelde tek bir işlemdir (form açmak gibi). Basamak gibi sağa kayan çubuklar sırayla, alt alta duranlar aynı anda gitmiştir. Sırayla gitmek 200 ms veya daha fazla süre eklediyse grubun başlığı turuncu olur; istek bir öncekinin cevabına bağlı olabilir, her sıra hata değildir. Fareyi üzerine getirince ayrıntı görünür, çift tıklayınca istek Backend sekmesinde açılır. Arama kutusu çizelgeyi de süzer.
+- **Donma tespiti**: Program seçilen süreden (250 ms, 500 ms veya 1 sn; Olaylar sekmesindeki kutu) uzun yanıt vermezse Olaylar'a süresiyle yazılır, grafikte kırmızı şeritle işaretlenir. Yanında programın işlem mi yaptığı yoksa beklediği mi (ana iş parçacığının CPU'su) ve o sırada süren en uzun HTTP isteği ile sorgu görünür. Programa kod eklenmez. Açılış ve breakpoint, adımlama, exception duruşları sayılmaz; Delphi'nin kendisi o sırada takıldıysa ve kalan süre sınırın altındaysa donma da yazılmaz.
+- **Donmanın yeri**: Program yanıt vermezken ana iş parçacığının çağrı yığını saniyede yaklaşık 15 kez okunur. Olaylar'da donma satırını seçince altta programın kendi satırları, süreleri ve yüzdeleriyle ağaç halinde görünür; "İçeride" sütunu en içteki satırın o sırada neyi beklediğini gösterir. Çift tıklayınca kod açılır. Satırlar, donma bittikten birkaç saniye sonra gelir.
+  - Süreler örneklemeyle bulunur, yaklaşıktır; toplamın %5'inden kısa satırlar gösterilmez.
+  - Program debug bilgisiyle derlenmiş olmalıdır; map dosyası gerekmez.
+  - 32 bit programda bazı ara satırlar atlanabilir: kısa RTL yordamını çağıran satır yerine bir üstteki görünür.
+  - 32 bit Delphi, 64 bit programın yığınını okuyamaz; donma yazılır ama satırları olmaz. 64 bit Delphi ikisini de okur.
+- **Hatalar sekmesi**: Debugger'ın durduğu exception'lar; sınıf, mesaj, programın kendi kodundaki satır ve çağrı yığını. `try..except` ile yutulanlar da görünür. Aynı yerden gelen aynı hata tek satırda sayılır, satıra çift tıklayınca kod açılır. Delphi'nin durmadığı hatalar listelenmez: "Ignore this exception type" denenler, EAbort gibi baştan yok sayılanlar ve **Tools > Options > Debugger** altındaki "Notify on language exceptions" kapalıyken oluşanlar.
+- **Bellek sekmesi**: "Nesneleri say" programın belleğindeki nesneleri sınıfına göre sayar; adet, kapladığı yer ve sayımlar arasındaki fark görünür. Sızıntı ararken işlemi bir kez yapıp sayın (ilk seferde önbellekler dolar), sonra işlemi tekrarlayıp yeniden sayın. Son üç sayımın her birinde artan sınıflar turuncu olur ve başa gelir. Çift tıklayınca sınıfın kodu açılır (birim açık projedeyse).
+  - Programa kod eklenmez, program durdurulmaz. Program o sırada çalışıyorsa sayı birkaç nesne sapabilir.
+  - Boyut yalnız nesnenin kendi bloğudur; nesnenin tuttuğu metin ve diziler ayrı satırlarda toplanır. Artış her zaman sızıntı değildir, önbellek de artar.
+  - Nesneyi kimin oluşturduğunu veya tuttuğunu göstermez.
+  - Delphi'nin kendi bellek yöneticisi gerekir. 32 bit Delphi, 64 bit programı sayamaz; 64 bit Delphi ikisini de sayar.
+- **SQL sekmesi**: Uygulamanın (UniDAC, FireDAC, ADO) ve yerelde çalışan API'nin (Prisma, mssql) sorguları; süre, satır sayısı, parametreler ve hata. 500 ms ve üstü yavaş sayılır. Aynı sorgu 1 saniyeden kısa aralıklarla 5 kez çalışırsa `×5` diye işaretlenir ve Olaylar'a yazılır. Ajan eklenmesi gerekir, aşağıya bakın.
+- **Arama ve filtre**: Olaylar, Backend, SQL, Hatalar ve Bellek listelerinde arama; Backend'de yalnız hatalı veya 1 saniyeden uzun istekler, SQL'de yalnız hatalı, yavaş veya tekrarlayan sorgular.
+- **Duraklat / Temizle**: Duraklatılınca grafik ve listeler donar; bu sırada gelen kayıtlar "Devam et" ile listeye eklenir.
+- **Olay zaman çizelgesi**: Süreç başlama/bitme, breakpoint ekleme/silme olayları.
+- Panel IDE'ye dock edilebilir; yerleşimi desktop ile birlikte saklanır.
+- **IDE entegrasyonu**: Eklenti ikonu splash screen'de, Tools menüsünde ve **Help > About** eklenti listesinde görünür (`DiagToolIcons.rc` ile gömülür; ikonlar `icons/make-icons.ps1` ile üretilir).
+- **Dil**: Arayüz ve HTML rapor İngilizce ve Türkçedir. Windows arayüz dili Türkçeyse Türkçe, değilse İngilizce görünür; aşağıdaki **Dil** bölümüne bakın.
+
+## Kurulum
+
+Gereken: RAD Studio 13 (Delphi 13 Florence). Skia, Delphi 13 ile gelen `Skia.Package.VCL` paketinden kullanılır; başka bir bileşen gerekmez.
+
+1. `BarutAliDiagnosticTool.dproj`'u RAD Studio 13'te aç.
+2. Project Manager'da pakete sağ tıklayıp **Install** de. 64 bit IDE (`bds.exe` 64 bit) kullanıyorsan önce platformu **Windows 64-bit** yap.
+
+Komut satırından: `msbuild BarutAliDiagnosticTool.dproj /p:Config=Release /p:Platform=Win32` (64 bit IDE için `/p:Platform=Win64`). BPL `C:\Users\Public\Documents\Embarcadero\Studio\37.0\Bpl` altına yazılır; IDE'de **Component > Install Packages > Add** ile ekle.
+
+## Kullanım
+
+**Tools > BarutAli Diagnostic Tool** menüsünden paneli aç. Debug başlatınca (F9)
+panel sürece otomatik bağlanır; süreç kapanınca grafik dondurulur.
+
+Açık bırakılan panel, F9 ile Debug Layout'a geçince de açık kalır; X ile kapatılırsa kendiliğinden açılmaz. Delphi açılışında yerine gelmesi için paneli kenetleyip **View > Desktops > Save Desktop** ile düzeni kaydet.
+
+İki Delphi aynı anda açıksa Backend ve SQL kayıtları paneli önce açılana gider.
+
+## Ajanlar
+
+Backend ve SQL sekmeleri, izlenen programa eklenen ajanlarla dolar. Kayıtlar yalnızca bu bilgisayardaki panele gider. Panel kapalıyken bir şey gönderilmez. HTTP kayıtlarında token, şifre, API anahtarı, çerez ve 6 haneli 2FA kodu `***` olarak gösterilir. Alan adından anlaşılmayan gizli değerler ve SQL parametreleri maskelenmez.
+
+**UniDAC kullanan Delphi uygulaması**: `agent` klasörünü projenin arama yoluna ekleyin, `.dpr` dosyasının `uses` listesine yazın:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.UniDac, {$ENDIF}
+```
+
+**FireDAC kullanan Delphi uygulaması**: aynı şekilde, `DiagAgent.FireDac` yazın:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.FireDac, {$ENDIF}
+```
+
+FireDAC izlemesi her bağlantıda `MonitorBy` parametresi ister. Ajan bunu bağlantı açılmadan hemen önce `Custom` yapar, bağlantılara elle bir şey eklemek gerekmez. `MonitorBy=FlatFile` veya `Remote` verilmiş bağlantılar olduğu gibi bırakılır ve onların sorguları gelmez. Programda FireDAC'ın kendi `TFDMoniCustomClientLink`'i varsa o da çalışmaya devam eder, ama `Tracing`'i kapatılırsa ajan da kayıt alamaz. Havuzlu (`Pooled`) bağlantıların sorguları gelmezse connection definition'a `MonitorBy=Custom` ekleyin. `DoConnect`'i kendisi ezen bir `TFDConnection` alt sınıfında da `MonitorBy=Custom` elle verilmelidir.
+
+**ADO (dbGo) kullanan Delphi uygulaması**: aynı şekilde, `DiagAgent.Ado` yazın:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.Ado, {$ENDIF}
+```
+
+Ajan, `TADOConnection` bağlanınca ADO bağlantısına ikinci bir olay dinleyicisi ekler; uygulamanın kendi `OnWillExecute` ve `OnExecuteComplete` olayları etkilenmez. Yalnız bir `TADOConnection` üzerinden çalışan sorgular gelir; `Connection` yerine kendi `ConnectionString`'i verilmiş dataset ve komutlar görünmez. Sorgu metni ve parametreler Delphi bileşenlerinden alınır, ADO'nun parametre listesine dokunulmaz. `TADOCommand`'da SQL, ADO'ya giden `?`'li haliyle görünür.
+
+**HTTP istekleri**: `RESTRequest.Execute` yerine `DiagExecute(RESTRequest)` (`DiagAgent.Rest`).
+
+**Yerelde çalışan Node.js API**: `agent/diag-agent.js` dosyasını projeye kopyalayın:
+
+```js
+const diag = require('./diag-agent');
+diag.prisma(prisma, 'app');        // log: [{emit: 'event', level: 'query'}, ...] gerekir
+diag.pool(reportPool, 'reports');  // mssql ConnectionPool
+```
+
+`NODE_ENV=production` iken ve Windows dışında kendiliğinden kapalıdır. Uzaktaki (dev veya canlı) API'nin sorguları görünmez; API'nin aynı bilgisayarda çalışması gerekir.
+
+Ajanlar panelle `\\.\pipe\BarutAliDiagTool` adlı named pipe üzerinden konuşur.
+
+Süre, sunucunun ilk yanıtına kadardır. UniDAC, FireDAC ve ADO'da SELECT için satır sayısı gösterilmez. ADO'da süre, istemci tarafı imleçte (varsayılan `clUseClient`) satırların çekilmesini de kapsayabilir. FireDAC'ta `Post`/`Delete` ile çalışan güncellemeler tablo adıyla gelir, örneğin `CUSTOMER (Update)`. Prisma satır sayısı vermez; Prisma'nın hatası sorgudan ayrı bir satırda çıkar.
+
+## Birimler
+
+| Birim | Görev |
+|---|---|
+| `BarutAliDiag.Errors` | Exception durduğunda sınıf, mesaj ve çağrı yığınını okur |
+| `BarutAliDiag.Freeze` | Programın yanıt verip vermediğini ölçen iş parçacığı |
+| `BarutAliDiag.Stack` | Ana iş parçacığının çağrı yığınını dışarıdan okur (32 ve 64 bit) |
+| `BarutAliDiag.Hotspot` | Okunan yığınları kod satırlarına çevirir, süreye göre ağaç yapar |
+| `BarutAliDiag.Heap` | Programın belleğindeki nesneleri dışarıdan sayar, sayımları karşılaştırır |
+| `BarutAliDiag.Measure` | Ölçüm değerleri ve iki ölçümün karşılaştırılması |
+| `BarutAliDiag.Report` | HTML rapor yazıcısı; görünüşü `report/report.css`, betiği `report/report.js`. Pakete gömülürler, değişince `DiagToolIcons.res` yeniden üretilir |
+| `BarutAliDiag.PcInfo` | Rapordaki bilgisayar ve Delphi sürümü bilgileri |
+| `BarutAliDiag.Icons` | Düğme ikonları; SVG'ler `icons/buttons` altında, değişince `brcc32 -foDiagToolIcons.res DiagToolIcons.rc` |
+| `BarutAliDiag.Sampler` | GetProcessTimes / GetProcessMemoryInfo ile PID örnekleme |
+| `BarutAliDiag.Graph` | Skia ile çizilen grafik ve sayaç kartları |
+| `BarutAliDiag.Form` | Dockable panel (grafikler, olay, Backend, SQL ve ölçüm listeleri) |
+| `BarutAliDiag.PipeServer` | Ajanlardan gelen kayıtları dinler, birden çok istemci bağlanabilir |
+| `BarutAliDiag.Notifier` | IOTADebuggerNotifier — süreç/breakpoint olayları |
+| `BarutAliDiag.Lang` | Dil desteği: İngilizce kaynak metinler ve Türkçe karşılıkları |
+| `BarutAliDiag.Register` | Menü + ikon, splash/about kaydı, desktop kaydı, notifier kurulumu |
+| `agent/DiagAgent.Http` | Uygulama tarafı: panele kayıt gönderir |
+| `agent/DiagAgent.Rest` | Uygulama tarafı: `TRESTRequest` sarmalayıcısı |
+| `agent/DiagAgent.UniDac` | Uygulama tarafı: UniDAC sorguları |
+| `agent/DiagAgent.FireDac` | Uygulama tarafı: FireDAC sorguları |
+| `agent/DiagAgent.Ado` | Uygulama tarafı: ADO (dbGo) sorguları |
+| `agent/diag-agent.js` | Node.js API tarafı: Prisma ve mssql sorguları |
+
+## Dil
+
+Dil, paket yüklenirken bir kez seçilir. Windows arayüz dili Türkçeyse Türkçe, değilse İngilizce kullanılır. Elle seçmek için registry'ye `Language` değeri (`en`, `tr` veya `auto`) yazılıp Delphi yeniden başlatılır:
+
+```
+HKEY_CURRENT_USER\Software\Embarcadero\BDS\37.0\BarutAliDiagTool
+  Language = en
+```
+
+## Yol haritası
+
+- Artan sınıfın nesnelerini kimin oluşturduğu veya tuttuğu
+- Donma dışında da çalışan örneklemeli profiler
+
+## Lisans
+
+[MIT](LICENSE)

@@ -1,0 +1,143 @@
+# BarutAli Diagnostic Tool
+
+English | [Türkçe](README.tr.md)
+
+A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Studio Diagnostic Tools. It shows the CPU, memory and resource usage of the program you are debugging, freezes and where they happen, exceptions, classes growing in memory, HTTP requests and SQL queries in one panel.
+
+![BarutAli Diagnostic Tool](icons/app-icon.svg)
+
+## Features
+
+- **Live CPU and memory graphs**: drawn with Skia, sampled every second, last 10 minutes. Hover to see the value at that moment. The scale adjusts itself and follows the IDE theme.
+- **Resource counters**: GDI, USER, handle and thread counts, with the growth since the panel attached to the process. Steady growth is a sign of a leak. GDI and USER turn red above 8000 (the Windows limit is 10000).
+- **Measurements**: click "Start measuring", do the action, click "Stop measuring". The difference in duration, memory, handles, GDI, USER, threads, HTTP requests, query count, total query time, errors and freezes is written to the Measurements tab and marked on the graph with a numbered line.
+- **Comparing measurements**: a new measurement is compared with the previous one automatically; select any other two with Ctrl. Decreases are green, increases orange; changes below 5% are not colored. Measurements stay in the list when the program restarts and are cleared when Delphi closes. Two measurements are never exactly the same: measure the same action a few times before drawing conclusions.
+- **HTML report**: the "Report..." button writes the panel's data to a single file: summary, computer details, comparison, measurements, CPU, memory and resource counter (GDI, USER, handle, thread) graphs, freezes with their code lines, errors, classes in memory, request timeline (last 40 groups), request and query totals, slow or failed ones one by one, and events. Request and response bodies, URL parameters and query values are not written to the report. Error messages are; check them before sending the file. The report has a light/dark theme button, a menu for jumping between sections and shows the value under the mouse on graphs. The computer section lists the computer name, Windows, processor, memory, graphics card, displays, disk and Delphi version; the Windows user name, IP address and serial numbers are not included.
+- **Legend**: the line under the graphs explains the markers; hover over it to see the limits too.
+- **Graph markers**: slow or repeated entries appear as orange dots, failed HTTP and SQL entries and exceptions as red dots. Hover over a dot for a summary; entries in the same second are merged into one dot (`+2`). A dot marks the moment the entry reached the panel, i.e. when the request finished.
+- **Timeline tab**: a timeline of HTTP requests. Requests with no gap longer than half a second are grouped; such a group is usually one action (opening a form, for example). Bars shifting to the right like stairs ran one after another, bars stacked under each other ran at the same time. If running one after another added 200 ms or more, the group title is orange; a request may depend on the response of the previous one, so not every sequence is a mistake. Hover for details, double-click to open the request in the Backend tab. The search box filters the timeline too.
+- **Freeze detection**: when the program does not respond for longer than the selected time (250 ms, 500 ms or 1 s; the box on the Events tab) it is written to Events with its duration and marked on the graph with a red band. It also shows whether the program was busy or waiting (CPU of the main thread) and the longest HTTP request and query running at that time. No code is added to the program. Start-up and stops at breakpoints, stepping and exceptions are not counted; if Delphi itself stalled at that moment and the remaining time is below the limit, no freeze is written.
+- **Where it froze**: while the program is not responding, the call stack of the main thread is read about 15 times a second. Select a freeze on the Events tab to see the program's own lines below it as a tree, with their durations and percentages; the "Inside" column shows what the innermost line was waiting for. Double-click to open the code. The lines arrive a few seconds after the freeze ends.
+  - Durations come from sampling and are approximate; lines below 5% of the total are not shown.
+  - The program must be compiled with debug information; no map file is needed.
+  - In a 32-bit program some intermediate lines may be skipped: the line above appears instead of the line calling a short RTL routine.
+  - The 32-bit IDE cannot read the stack of a 64-bit program; the freeze is written without lines. The 64-bit IDE reads both.
+- **Errors tab**: the exceptions the debugger stopped on: class, message, the line in the program's own code and the call stack. Exceptions swallowed with `try..except` are shown too. The same error from the same place is counted on one row; double-click to open the code. Exceptions Delphi does not stop on are not listed: types marked "Ignore this exception type", ones ignored from the start such as EAbort, and those raised while "Notify on language exceptions" under **Tools > Options > Debugger** is off.
+- **Memory tab**: "Count objects" counts the objects in the program's memory by class: instance count, size and the change between counts. When hunting a leak, do the action once and count (caches fill up the first time), then repeat the action and count again. Classes that grew in each of the last three counts turn orange and move to the top. Double-click to open the class's code (if the unit is in the open project).
+  - No code is added to the program and the program is not stopped. If the program is busy at that moment the count may be off by a few objects.
+  - The size is only the object's own block; strings and arrays held by objects are summed on separate rows. Growth is not always a leak; caches grow too.
+  - It does not show who created or holds an object.
+  - Delphi's own memory manager is required. The 32-bit IDE cannot count a 64-bit program; the 64-bit IDE counts both.
+- **SQL tab**: queries of the application (UniDAC, FireDAC, ADO) and of an API running locally (Prisma, mssql): duration, row count, parameters and error. 500 ms or more counts as slow. A query run 5 times with less than a second between runs is marked `×5` and written to Events. Needs an agent, see below.
+- **Search and filters**: search in the Events, Backend, SQL, Errors and Memory lists; in Backend only failed requests or those over 1 second, in SQL only failed, slow or repeated queries.
+- **Pause / Clear**: while paused, the graph and the lists stand still; entries arriving meanwhile are added when you click "Resume".
+- **Event timeline**: process start/end, breakpoint added/deleted.
+- The panel can be docked in the IDE; its layout is saved with the desktop.
+- **IDE integration**: the add-in's icon appears on the splash screen, in the Tools menu and in the **Help > About** plug-in list (embedded with `DiagToolIcons.rc`; the icons are generated by `icons/make-icons.ps1`).
+- **Language**: the UI and the HTML report are in English and Turkish. Turkish is used when the Windows display language is Turkish, English otherwise; see **Language** below.
+
+## Installation
+
+Requires RAD Studio 13 (Delphi 13 Florence). Skia comes from the `Skia.Package.VCL` package shipped with Delphi 13; no other components are needed.
+
+1. Open `BarutAliDiagnosticTool.dproj` in RAD Studio 13.
+2. In the Project Manager right-click the package and choose **Install**. If you use the 64-bit IDE, switch the platform to **Windows 64-bit** first.
+
+From the command line: `msbuild BarutAliDiagnosticTool.dproj /p:Config=Release /p:Platform=Win32` (`/p:Platform=Win64` for the 64-bit IDE). The BPL is written to `C:\Users\Public\Documents\Embarcadero\Studio\37.0\Bpl`; add it in the IDE with **Component > Install Packages > Add**.
+
+## Usage
+
+Open the panel from **Tools > BarutAli Diagnostic Tool**. When you start debugging (F9) the panel attaches to the process automatically; when the process ends the graph is frozen.
+
+A panel left open stays open when F9 switches to the Debug Layout; once closed with X it does not reopen by itself. To have it in place when Delphi starts, dock it and save the layout with **View > Desktops > Save Desktop**.
+
+If two Delphi instances are open, Backend and SQL entries go to the panel that was opened first.
+
+## Agents
+
+The Backend and SQL tabs are filled by agents added to the monitored program. Entries go only to the panel on the same computer. Nothing is sent while the panel is closed. In HTTP entries tokens, passwords, API keys, cookies and 6-digit 2FA codes are shown as `***`. Secret values that cannot be recognised by their field name and SQL parameters are not masked.
+
+**Delphi application using UniDAC**: add the `agent` folder to the project's search path and add the unit to the `uses` list of the `.dpr` file:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.UniDac, {$ENDIF}
+```
+
+**Delphi application using FireDAC**: the same, with `DiagAgent.FireDac`:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.FireDac, {$ENDIF}
+```
+
+FireDAC tracing needs the `MonitorBy` parameter on each connection. The agent sets it to `Custom` right before the connection opens, so nothing has to be added to the connections by hand. Connections with `MonitorBy=FlatFile` or `Remote` are left as they are and their queries are not captured. A `TFDMoniCustomClientLink` of FireDAC's own in the program keeps working, but if its `Tracing` is turned off the agent gets nothing either. If queries of pooled (`Pooled`) connections do not show up, add `MonitorBy=Custom` to the connection definition. A `TFDConnection` subclass that overrides `DoConnect` itself also needs `MonitorBy=Custom` set by hand.
+
+**Delphi application using ADO (dbGo)**: the same, with `DiagAgent.Ado`:
+
+```pascal
+{$IFDEF DEBUG} DiagAgent.Ado, {$ENDIF}
+```
+
+When a `TADOConnection` connects, the agent adds a second event sink to the ADO connection; the application's own `OnWillExecute` and `OnExecuteComplete` events are not affected. Only queries running through a `TADOConnection` are captured; datasets and commands with their own `ConnectionString` instead of a `Connection` are not visible. The query text and parameters are taken from the Delphi components; ADO's parameter list is not touched. For `TADOCommand` the SQL appears as sent to ADO, with `?` placeholders.
+
+**HTTP requests**: call `DiagExecute(RESTRequest)` instead of `RESTRequest.Execute` (`DiagAgent.Rest`).
+
+**Node.js API running locally**: copy `agent/diag-agent.js` into the project:
+
+```js
+const diag = require('./diag-agent');
+diag.prisma(prisma, 'app');        // needs log: [{emit: 'event', level: 'query'}, ...]
+diag.pool(reportPool, 'reports');  // mssql ConnectionPool
+```
+
+It turns itself off when `NODE_ENV=production` and outside Windows. Queries of a remote (dev or production) API are not visible; the API must run on the same computer.
+
+The duration is until the server's first response. UniDAC, FireDAC and ADO give no row count for SELECT. With ADO the duration may include fetching the rows for a client-side cursor (the default `clUseClient`). With FireDAC updates made through `Post`/`Delete` arrive with the table name, for example `CUSTOMER (Update)`. Prisma gives no row count; a Prisma error appears on a separate row from its query.
+
+The agents talk to the panel over the named pipe `\\.\pipe\BarutAliDiagTool`.
+
+## Language
+
+The language is chosen once, when the package loads: Turkish if the Windows display language is Turkish, English otherwise. To choose it yourself, add a `Language` value (`en`, `tr` or `auto`) to the registry and restart Delphi:
+
+```
+HKEY_CURRENT_USER\Software\Embarcadero\BDS\37.0\BarutAliDiagTool
+  Language = en
+```
+
+Translations live in `BarutAliDiag.Lang.pas`: the English texts are the keys, and a text without a translation is shown in English.
+
+## Units
+
+| Unit | Purpose |
+|---|---|
+| `BarutAliDiag.Errors` | Reads the class, message and call stack when an exception stops the debugger |
+| `BarutAliDiag.Freeze` | Thread that checks whether the program responds |
+| `BarutAliDiag.Stack` | Reads the main thread's call stack from outside (32 and 64 bit) |
+| `BarutAliDiag.Hotspot` | Turns the sampled stacks into code lines and builds a tree by duration |
+| `BarutAliDiag.Heap` | Counts the objects in the program's memory from outside and compares counts |
+| `BarutAliDiag.Measure` | Measurement values and comparing two measurements |
+| `BarutAliDiag.Report` | HTML report writer; look in `report/report.css`, script in `report/report.js`. Both are embedded in the package; regenerate `DiagToolIcons.res` after changing them |
+| `BarutAliDiag.PcInfo` | Computer and Delphi version details for the report |
+| `BarutAliDiag.Icons` | Button icons; SVGs under `icons/buttons`, after changing them run `brcc32 -foDiagToolIcons.res DiagToolIcons.rc` |
+| `BarutAliDiag.Sampler` | Samples the PID with GetProcessTimes / GetProcessMemoryInfo |
+| `BarutAliDiag.Graph` | Graphs and counter tiles drawn with Skia |
+| `BarutAliDiag.Form` | Dockable panel (graphs, event, Backend, SQL and measurement lists) |
+| `BarutAliDiag.PipeServer` | Listens for entries from the agents; several clients can connect |
+| `BarutAliDiag.Notifier` | IOTADebuggerNotifier: process and breakpoint events |
+| `BarutAliDiag.Lang` | Language support: English source texts and their Turkish translations |
+| `BarutAliDiag.Register` | Menu and icon, splash/about entries, desktop registration, notifier setup |
+| `agent/DiagAgent.Http` | Application side: sends entries to the panel |
+| `agent/DiagAgent.Rest` | Application side: `TRESTRequest` wrapper |
+| `agent/DiagAgent.UniDac` | Application side: UniDAC queries |
+| `agent/DiagAgent.FireDac` | Application side: FireDAC queries |
+| `agent/DiagAgent.Ado` | Application side: ADO (dbGo) queries |
+| `agent/diag-agent.js` | Node.js API side: Prisma and mssql queries |
+
+## Roadmap
+
+- Who created or holds the objects of a growing class
+- A sampling profiler that also works outside freezes
+
+## License
+
+[MIT](LICENSE)

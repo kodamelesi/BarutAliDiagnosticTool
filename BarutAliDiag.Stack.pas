@@ -1,0 +1,604 @@
+﻿unit BarutAliDiag.Stack;
+
+{ Izlenen programin bir is parcaciginin cagri yiginini okur.
+
+  Is parcacigi yalniz yazmaclari ve yigininin kopyasi alinirken durdurulur
+  (mikrosaniyeler); yigin sonra kopyadan, bu surecte cozulur. Programa kod
+  eklenmez, programin icinde bir sey calistirilmaz.
+
+  64 bit program: modullerin .pdata bolumundeki cozme (unwind) bilgisi kullanilir.
+  32 bit program: EBP zinciri izlenir; yigin cercevesi kurmayan yordamlar ve
+  onlari cagiran satir atlanir.
+  32 bit IDE 64 bit programin yazmaclarini okuyamaz, bu durumda kullanilamaz. }
+
+interface
+
+uses
+  Winapi.Windows, System.SysUtils;
+
+type
+  TModuleRange = record
+    Base: UInt64;
+    Size: Cardinal;
+    Name: string;
+    IsSystem: Boolean; // Windows klasorunden
+  end;
+  TModuleRanges = TArray<TModuleRange>;
+
+  TStackReader = class
+  private type
+    TRuntimeFunction = packed record
+      BeginRva, EndRva, UnwindRva: Cardinal;
+    end;
+    TModule = record
+      Range: TModuleRange;
+      Loaded: Boolean;               // Functions okundu
+      Functions: TArray<TRuntimeFunction>;
+    end;
+  private
+    FProcess: THandle;
+    FThread: THandle;
+    FTarget64: Boolean;
+    FModules: TArray<TModule>;       // adrese gore sirali
+    FRanges: TModuleRanges;
+    FStack: TBytes;
+    FStackBase: UInt64;
+    FStackSize: NativeUInt;
+    FContext: TBytes;
+    FRefreshed: Boolean;             // bu okumada modul listesi yenilendi
+    function ReadMem(AAddress: UInt64; ABuffer: Pointer; ASize: NativeUInt): Boolean;
+    function StackValue(AAddress: UInt64; out AValue: UInt64): Boolean;
+    procedure LoadModules;
+    function FindModule(AAddress: UInt64): Integer;
+    function Context: PByte;
+    function Snapshot: Boolean;
+{$IFDEF WIN64}
+    procedure LoadFunctions(var AModule: TModule);
+    function FindFunction(AIndex: Integer; ARva: Cardinal;
+      out AFunction: TRuntimeFunction): Boolean;
+    function Walk64: TArray<UInt64>;
+{$ENDIF}
+    function AfterCall(AAddress: UInt64): Boolean;
+    function IsFrame(AAddress: UInt64): Boolean;
+    function Walk32: TArray<UInt64>;
+  public
+    constructor Create(APid, AThreadId: Cardinal);
+    destructor Destroy; override;
+    { En icteki adres basta. Bos: okunamadi }
+    function Capture: TArray<UInt64>;
+    function Supported: Boolean;
+    { Yordamin ilk adresi; bilinmiyorsa 0 (32 bit program her zaman) }
+    function RoutineStart(AAddress: UInt64): UInt64;
+    { Son okumadaki moduller; adrese gore sirali }
+    property Ranges: TModuleRanges read FRanges;
+  end;
+
+{ Adresin bulundugu modulun adi; yoksa bos }
+function ModuleNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
+{ Windows'un modulu veya hicbir modulde degil }
+function IsSystemAddress(const ARanges: TModuleRanges; AAddress: UInt64): Boolean;
+
+implementation
+
+uses
+  System.Math, System.Generics.Collections, System.Generics.Defaults,
+  Winapi.PsAPI;
+
+const
+  MAX_STACK = 512 * 1024;
+  MAX_DEPTH = 400;
+  CONTEXT_BYTES = 1232 + 16;
+
+function OpenThread(dwDesiredAccess: DWORD; bInheritHandle: BOOL;
+  dwThreadId: DWORD): THandle; stdcall; external kernel32 name 'OpenThread';
+function K32EnumProcessModulesEx(hProcess: THandle; lphModule: PHandle;
+  cb: DWORD; out lpcbNeeded: DWORD; dwFilterFlag: DWORD): BOOL; stdcall;
+  external kernel32 name 'K32EnumProcessModulesEx';
+function GetContextRaw(hThread: THandle; lpContext: Pointer): BOOL; stdcall;
+  external kernel32 name 'GetThreadContext';
+{$IFDEF WIN64}
+function Wow64SuspendThread(hThread: THandle): DWORD; stdcall;
+  external kernel32 name 'Wow64SuspendThread';
+function Wow64GetContextRaw(hThread: THandle; lpContext: Pointer): BOOL; stdcall;
+  external kernel32 name 'Wow64GetThreadContext';
+{$ENDIF}
+
+function IndexOfRange(const ARanges: TModuleRanges; AAddress: UInt64): Integer;
+var
+  L, H, M: Integer;
+begin
+  Result := -1;
+  L := 0;
+  H := High(ARanges);
+  while L <= H do
+  begin
+    M := (L + H) div 2;
+    if AAddress < ARanges[M].Base then
+      H := M - 1
+    else if AAddress >= ARanges[M].Base + ARanges[M].Size then
+      L := M + 1
+    else
+      Exit(M);
+  end;
+end;
+
+function ModuleNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
+var
+  i: Integer;
+begin
+  i := IndexOfRange(ARanges, AAddress);
+  if i < 0 then
+    Result := ''
+  else
+    Result := ARanges[i].Name;
+end;
+
+function IsSystemAddress(const ARanges: TModuleRanges; AAddress: UInt64): Boolean;
+var
+  i: Integer;
+begin
+  i := IndexOfRange(ARanges, AAddress);
+  Result := (i < 0) or ARanges[i].IsSystem;
+end;
+
+{ TStackReader }
+
+constructor TStackReader.Create(APid, AThreadId: Cardinal);
+var
+  Wow: BOOL;
+{$IFNDEF WIN64}
+  SelfWow: BOOL;
+{$ENDIF}
+begin
+  inherited Create;
+  FProcess := OpenProcess(PROCESS_QUERY_INFORMATION or PROCESS_VM_READ, False, APid);
+  if FProcess = 0 then
+    Exit;
+  Wow := False;
+  IsWow64Process(FProcess, Wow);
+{$IFDEF WIN64}
+  FTarget64 := not Wow;
+{$ELSE}
+  SelfWow := False;
+  IsWow64Process(GetCurrentProcess, SelfWow);
+  FTarget64 := SelfWow and not Wow;
+  if FTarget64 then
+    Exit;
+{$ENDIF}
+  FThread := OpenThread($0002 or $0008 or $0040 {SUSPEND_RESUME, GET_CONTEXT,
+    QUERY_INFORMATION}, False, AThreadId);
+  SetLength(FStack, MAX_STACK);
+  SetLength(FContext, CONTEXT_BYTES);
+end;
+
+destructor TStackReader.Destroy;
+begin
+  if FThread <> 0 then
+    CloseHandle(FThread);
+  if FProcess <> 0 then
+    CloseHandle(FProcess);
+  inherited;
+end;
+
+function TStackReader.Supported: Boolean;
+begin
+  Result := FThread <> 0;
+end;
+
+function TStackReader.Context: PByte;
+begin
+  Result := PByte((NativeUInt(@FContext[0]) + 15) and not NativeUInt(15));
+end;
+
+function TStackReader.ReadMem(AAddress: UInt64; ABuffer: Pointer;
+  ASize: NativeUInt): Boolean;
+var
+  N: NativeUInt;
+begin
+  Result := (AAddress <> 0) and ReadProcessMemory(FProcess,
+    Pointer(NativeUInt(AAddress)), ABuffer, ASize, N) and (N = ASize);
+end;
+
+function TStackReader.StackValue(AAddress: UInt64; out AValue: UInt64): Boolean;
+var
+  Size: Integer;
+begin
+  AValue := 0;
+  Size := IfThen(FTarget64, 8, 4);
+  Result := (AAddress >= FStackBase) and
+    (AAddress + UInt64(Size) <= FStackBase + FStackSize);
+  if Result then
+    Move(FStack[AAddress - FStackBase], AValue, Size);
+end;
+
+procedure TStackReader.LoadModules;
+var
+  H: TArray<HMODULE>;
+  Needed: DWORD;
+  i, N: Integer;
+  Info: TModuleInfo;
+  Name: array[0..MAX_PATH] of Char;
+  Old: TArray<TModule>;
+  M: TModule;
+  Pos: Integer;
+  WinDir: string;
+begin
+  SetString(WinDir, Name, GetWindowsDirectory(Name, Length(Name)));
+  WinDir := IncludeTrailingPathDelimiter(WinDir);
+  FRefreshed := True;
+  SetLength(H, 1024);
+  if not K32EnumProcessModulesEx(FProcess, @H[0], Length(H) * SizeOf(HMODULE),
+    Needed, 3 {LIST_MODULES_ALL}) then
+    Exit;
+  N := Min(Needed div SizeOf(HMODULE), Length(H));
+  Old := FModules;
+  FModules := nil;
+  for i := 0 to N - 1 do
+  begin
+    if not GetModuleInformation(FProcess, H[i], @Info, SizeOf(Info)) then
+      Continue;
+    M := Default(TModule);
+    M.Range.Base := UInt64(NativeUInt(Info.lpBaseOfDll));
+    M.Range.Size := Info.SizeOfImage;
+    // bilinen modulun okunmus bilgisi korunur
+    Pos := IndexOfRange(FRanges, M.Range.Base);
+    if (Pos >= 0) and (Old[Pos].Range.Base = M.Range.Base) and
+       (Old[Pos].Range.Size = M.Range.Size) then
+      M := Old[Pos]
+    else if GetModuleFileNameEx(FProcess, H[i], Name, Length(Name)) > 0 then
+    begin
+      M.Range.Name := ExtractFileName(Name);
+      M.Range.IsSystem := SameText(Copy(Name, 1, Length(WinDir)), WinDir);
+    end;
+    FModules := FModules + [M];
+  end;
+  TArray.Sort<TModule>(FModules, TComparer<TModule>.Construct(
+    function(const A, B: TModule): Integer
+    begin
+      Result := CompareValue(A.Range.Base, B.Range.Base);
+    end));
+  FRanges := nil;
+  SetLength(FRanges, Length(FModules));
+  for i := 0 to High(FModules) do
+    FRanges[i] := FModules[i].Range;
+end;
+
+function TStackReader.FindModule(AAddress: UInt64): Integer;
+begin
+  Result := IndexOfRange(FRanges, AAddress);
+  if (Result < 0) and not FRefreshed then
+  begin
+    LoadModules; // yeni yuklenmis olabilir
+    Result := IndexOfRange(FRanges, AAddress);
+  end;
+end;
+
+function TStackReader.Snapshot: Boolean;
+var
+  Info: TMemoryBasicInformation;
+  N: NativeUInt;
+  C: PByte;
+  Suspended: Boolean;
+begin
+  Result := False;
+  C := Context;
+  FillChar(C^, CONTEXT_BYTES - 16, 0);
+{$IFDEF WIN64}
+  if FTarget64 then
+  begin
+    PCardinal(C + $30)^ := $0010000B; // CONTEXT_FULL
+    Suspended := SuspendThread(FThread) <> DWORD(-1);
+  end
+  else
+  begin
+    PCardinal(C)^ := $00010001; // WOW64_CONTEXT_CONTROL
+    Suspended := Wow64SuspendThread(FThread) <> DWORD(-1);
+  end;
+{$ELSE}
+  PCardinal(C)^ := $00010001; // CONTEXT_CONTROL
+  Suspended := SuspendThread(FThread) <> DWORD(-1);
+{$ENDIF}
+  if not Suspended then
+    Exit;
+  { Is parcacigi dururken bellek ayirma, kilit ve hata firlatabilecek is yapilmaz }
+  try
+{$IFDEF WIN64}
+    if FTarget64 then
+    begin
+      if not GetContextRaw(FThread, C) then
+        Exit;
+      FStackBase := PUInt64(C + $98)^;
+    end
+    else
+    begin
+      if not Wow64GetContextRaw(FThread, C) then
+        Exit;
+      FStackBase := PCardinal(C + $C4)^;
+    end;
+{$ELSE}
+    if not GetContextRaw(FThread, C) then
+      Exit;
+    FStackBase := PCardinal(C + $C4)^;
+{$ENDIF}
+    if VirtualQueryEx(FProcess, Pointer(NativeUInt(FStackBase)), Info,
+      SizeOf(Info)) = 0 then
+      Exit;
+    N := NativeUInt(Info.BaseAddress) + Info.RegionSize - NativeUInt(FStackBase);
+    if N > MAX_STACK then
+      N := MAX_STACK;
+    Result := ReadProcessMemory(FProcess, Pointer(NativeUInt(FStackBase)),
+      @FStack[0], N, FStackSize) and (FStackSize > 0);
+  finally
+    ResumeThread(FThread);
+  end;
+end;
+
+function TStackReader.Capture: TArray<UInt64>;
+begin
+  Result := nil;
+  if not Supported or not Snapshot then
+    Exit;
+  FRefreshed := False;
+{$IFDEF WIN64}
+  if FTarget64 then
+    Exit(Walk64);
+{$ENDIF}
+  Result := Walk32;
+end;
+
+{$IFDEF WIN64}
+procedure TStackReader.LoadFunctions(var AModule: TModule);
+var
+  Lfanew, Rva, Size: Cardinal;
+begin
+  AModule.Loaded := True;
+  // PE32+ basliginda istisna dizini: imza(4) + dosya basligi(20) + 112 + 3 * 8
+  if not ReadMem(AModule.Range.Base + $3C, @Lfanew, 4) or
+     not ReadMem(AModule.Range.Base + Lfanew + 24 + 112 + 24, @Rva, 4) or
+     not ReadMem(AModule.Range.Base + Lfanew + 24 + 112 + 28, @Size, 4) or
+     (Rva = 0) or (Size = 0) or (Size > AModule.Range.Size) then
+    Exit;
+  SetLength(AModule.Functions, Size div SizeOf(TRuntimeFunction));
+  if (AModule.Functions = nil) or not ReadMem(AModule.Range.Base + Rva,
+    @AModule.Functions[0], Length(AModule.Functions) * SizeOf(TRuntimeFunction)) then
+    AModule.Functions := nil;
+end;
+
+function TStackReader.FindFunction(AIndex: Integer; ARva: Cardinal;
+  out AFunction: TRuntimeFunction): Boolean;
+var
+  L, H, M: Integer;
+begin
+  if not FModules[AIndex].Loaded then
+    LoadFunctions(FModules[AIndex]);
+  L := 0;
+  H := High(FModules[AIndex].Functions);
+  while L <= H do
+  begin
+    M := (L + H) div 2;
+    AFunction := FModules[AIndex].Functions[M];
+    if ARva < AFunction.BeginRva then
+      H := M - 1
+    else if ARva >= AFunction.EndRva then
+      L := M + 1
+    else
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function TStackReader.Walk64: TArray<UInt64>;
+type
+  TUnwindInfo = packed record
+    VersionFlags, PrologSize, CodeCount, Frame: Byte;
+    Codes: array[0..259] of Word;
+  end;
+var
+  R: array[0..15] of UInt64; // yazmac sirasi cozme kodlariyla ayni: 4 = RSP
+  Pc, Base, Value: UInt64;
+  F: TRuntimeFunction;
+  U: TUnwindInfo;
+  Module, Depth, i, Chain, Op, Info: Integer;
+  Offset, Size: Cardinal;
+  MachineFrame: Boolean;
+begin
+  Result := nil;
+  Move((Context + $78)^, R, SizeOf(R));
+  Pc := PUInt64(Context + $F8)^;
+  for Depth := 1 to MAX_DEPTH do
+  begin
+    Module := FindModule(Pc);
+    if (Module < 0) and (Depth > 1) then
+      Break;
+    Result := Result + [Pc];
+    MachineFrame := False;
+    { Cagridan sonraki adres bir sonraki yordamin basi olabilir }
+    if (Module >= 0) and FindFunction(Module,
+      Cardinal(Pc - FModules[Module].Range.Base) - Cardinal(Ord(Depth > 1)), F) then
+    begin
+      Offset := Cardinal(Pc - FModules[Module].Range.Base) - F.BeginRva;
+      for Chain := 0 to 31 do
+      begin
+        FillChar(U, SizeOf(U), 0);
+        if F.UnwindRva and 1 <> 0 then // baska bir girdiyi gosterir
+        begin
+          if not ReadMem(FModules[Module].Range.Base + (F.UnwindRva and not 1),
+            @F, SizeOf(F)) then
+            Exit;
+          Continue;
+        end;
+        if not ReadMem(FModules[Module].Range.Base + F.UnwindRva, @U, 4) then
+          Exit;
+        Size := (U.CodeCount + 1) and not 1;
+        if (U.VersionFlags shr 3) and 4 <> 0 then
+          Inc(Size, 6); // zincirdeki RUNTIME_FUNCTION
+        if (Size > 0) and not ReadMem(FModules[Module].Range.Base + F.UnwindRva + 4,
+          @U.Codes, Size * 2) then
+          Exit;
+        if Chain > 0 then
+          Offset := $FFFFFFFF; // zincirdeki giris kodu tamamlanmistir
+        Base := R[4];
+        if (U.Frame and 15 <> 0) and (Offset >= U.PrologSize) then
+          Base := R[U.Frame and 15] - UInt64(U.Frame shr 4) * 16;
+        i := 0;
+        while i < U.CodeCount do
+        begin
+          Op := (U.Codes[i] shr 8) and 15;
+          Info := U.Codes[i] shr 12;
+          if (U.Codes[i] and $FF > Offset) and (Op <> 6) then
+          begin
+            // giris kodunun henuz calismamis kismi
+            case Op of
+              1: Inc(i, IfThen(Info = 0, 2, 3));
+              4, 8: Inc(i, 2);
+              5, 9: Inc(i, 3);
+            else
+              Inc(i);
+            end;
+            Continue;
+          end;
+          case Op of
+            0: // PUSH_NONVOL
+              begin
+                if not StackValue(R[4], Value) then
+                  Exit;
+                Inc(R[4], 8);
+                if Info <> 4 then
+                  R[Info] := Value;
+              end;
+            1: // ALLOC_LARGE
+              if Info = 0 then
+              begin
+                Inc(R[4], UInt64(U.Codes[i + 1]) * 8);
+                Inc(i);
+              end
+              else
+              begin
+                Inc(R[4], UInt64(PCardinal(@U.Codes[i + 1])^));
+                Inc(i, 2);
+              end;
+            2: // ALLOC_SMALL
+              Inc(R[4], Info * 8 + 8);
+            3: // SET_FPREG
+              R[4] := R[U.Frame and 15] - UInt64(U.Frame shr 4) * 16;
+            4: // SAVE_NONVOL
+              begin
+                if StackValue(Base + UInt64(U.Codes[i + 1]) * 8, Value) then
+                  R[Info] := Value;
+                Inc(i);
+              end;
+            5: // SAVE_NONVOL_FAR
+              begin
+                if StackValue(Base + PCardinal(@U.Codes[i + 1])^, Value) then
+                  R[Info] := Value;
+                Inc(i, 2);
+              end;
+            8: Inc(i);     // SAVE_XMM128
+            9: Inc(i, 2);  // SAVE_XMM128_FAR
+            10: // PUSH_MACHFRAME: donanim istisnasi
+              begin
+                Base := R[4] + UInt64(Info) * 8;
+                if not StackValue(Base, Pc) or not StackValue(Base + 24, Value) then
+                  Exit;
+                R[4] := Value;
+                MachineFrame := True;
+              end;
+          end;
+          Inc(i);
+        end;
+        if (U.VersionFlags shr 3) and 4 = 0 then
+          Break;
+        Move(U.Codes[(U.CodeCount + 1) and not 1], F, SizeOf(F));
+      end;
+    end;
+    if not MachineFrame then
+    begin
+      if not StackValue(R[4], Pc) then
+        Break;
+      Inc(R[4], 8);
+    end;
+    if Pc = 0 then
+      Break;
+  end;
+end;
+{$ENDIF}
+
+function TStackReader.RoutineStart(AAddress: UInt64): UInt64;
+{$IFDEF WIN64}
+var
+  i: Integer;
+  F: TRuntimeFunction;
+{$ENDIF}
+begin
+  Result := 0;
+{$IFDEF WIN64}
+  if not FTarget64 then
+    Exit;
+  i := IndexOfRange(FRanges, AAddress);
+  if (i >= 0) and FindFunction(i, Cardinal(AAddress - FRanges[i].Base), F) then
+    Result := FRanges[i].Base + F.BeginRva;
+{$ENDIF}
+end;
+
+{ Adresten hemen once bir CALL komutu var mi }
+function TStackReader.AfterCall(AAddress: UInt64): Boolean;
+var
+  B: array[0..6] of Byte; // B[7 - n]: adresten n bayt oncesi
+begin
+  Result := (IndexOfRange(FRanges, AAddress) >= 0) and ReadMem(AAddress - 7, @B, 7) and
+    ((B[2] = $E8) or
+     ((B[5] = $FF) and (B[6] and $38 = $10)) or
+     ((B[4] = $FF) and (B[5] and $F8 = $50)) or
+     ((B[3] = $FF) and (B[4] and $F8 = $50)) or
+     ((B[1] = $FF) and (B[2] and $38 = $10)) or
+     ((B[0] = $FF) and (B[1] and $38 = $10)));
+end;
+
+{ Adreste [onceki EBP][donus adresi] cifti ve onun da gecerli bir ustu var mi }
+function TStackReader.IsFrame(AAddress: UInt64): Boolean;
+var
+  Next, Ret: UInt64;
+begin
+  Result := StackValue(AAddress, Next) and (Next > AAddress) and
+    StackValue(AAddress + 4, Ret) and AfterCall(Ret) and
+    StackValue(Next + 4, Ret) and AfterCall(Ret);
+end;
+
+function TStackReader.Walk32: TArray<UInt64>;
+var
+  Pc, Ebp, Next, Ret: UInt64;
+  Depth: Integer;
+begin
+  Pc := PCardinal(Context + $B8)^;
+  Ebp := PCardinal(Context + $B4)^;
+  FindModule(Pc);
+  Result := [Pc];
+  { Sistem cagrisi yapan kisa yordamlar cerceve kurmaz; donus adresi en ustte }
+  if SameText(ModuleNameOf(FRanges, Pc), 'ntdll.dll') or
+     SameText(ModuleNameOf(FRanges, Pc), 'win32u.dll') then
+    if StackValue(FStackBase, Ret) and (FindModule(Ret) >= 0) then
+      Result := Result + [Ret];
+  { Bazi yordamlar EBP'yi baska iste kullanir; zincir yigindaki ilk gecerli
+    cerceveden surer }
+  if not IsFrame(Ebp) then
+  begin
+    Next := (FStackBase + 3) and not UInt64(3);
+    while (Next < FStackBase + Min(FStackSize, 8192)) and not IsFrame(Next) do
+      Inc(Next, 4);
+    if IsFrame(Next) then
+      Ebp := Next;
+  end;
+  for Depth := 1 to MAX_DEPTH do
+  begin
+    if not StackValue(Ebp, Next) or not StackValue(Ebp + 4, Ret) or
+       (FindModule(Ret) < 0) then
+      Break;
+    if Ret <> Result[High(Result)] then
+      Result := Result + [Ret];
+    if Next <= Ebp then
+      Break;
+    Ebp := Next;
+  end;
+end;
+
+end.

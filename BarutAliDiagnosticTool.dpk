@@ -1,0 +1,56 @@
+﻿package BarutAliDiagnosticTool;
+
+{$R *.res}
+{$ALIGN 8}
+{$ASSERTIONS ON}
+{$BOOLEVAL OFF}
+{$DEBUGINFO OFF}
+{$EXTENDEDSYNTAX ON}
+{$IMPORTEDDATA ON}
+{$IOCHECKS ON}
+{$LOCALSYMBOLS OFF}
+{$LONGSTRINGS ON}
+{$OPENSTRINGS ON}
+{$OPTIMIZATION ON}
+{$OVERFLOWCHECKS OFF}
+{$RANGECHECKS OFF}
+{$REFERENCEINFO OFF}
+{$SAFEDIVIDE OFF}
+{$STACKFRAMES OFF}
+{$TYPEDADDRESS OFF}
+{$VARSTRINGCHECKS ON}
+{$WRITEABLECONST OFF}
+{$MINENUMSIZE 1}
+{$IMAGEBASE $400000}
+{$DESCRIPTION 'BarutAli Diagnostic Tool - CPU, memory, freeze, HTTP and SQL monitor for the process being debugged'}
+{$DESIGNONLY}
+{$IMPLICITBUILD OFF}
+{$R 'DiagToolIcons.res' 'DiagToolIcons.rc'}
+
+requires
+  rtl,
+  vcl,
+  designide,
+  Skia.Package.RTL,
+  Skia.Package.VCL;
+
+contains
+  BarutAliDiag.Lang in 'BarutAliDiag.Lang.pas',
+  BarutAliDiag.Sampler in 'BarutAliDiag.Sampler.pas',
+  BarutAliDiag.Graph in 'BarutAliDiag.Graph.pas',
+  BarutAliDiag.Icons in 'BarutAliDiag.Icons.pas',
+  BarutAliDiag.Timeline in 'BarutAliDiag.Timeline.pas',
+  BarutAliDiag.Stack in 'BarutAliDiag.Stack.pas',
+  BarutAliDiag.Freeze in 'BarutAliDiag.Freeze.pas',
+  BarutAliDiag.Hotspot in 'BarutAliDiag.Hotspot.pas',
+  BarutAliDiag.Errors in 'BarutAliDiag.Errors.pas',
+  BarutAliDiag.Heap in 'BarutAliDiag.Heap.pas',
+  BarutAliDiag.Measure in 'BarutAliDiag.Measure.pas',
+  BarutAliDiag.PcInfo in 'BarutAliDiag.PcInfo.pas',
+  BarutAliDiag.Report in 'BarutAliDiag.Report.pas',
+  BarutAliDiag.PipeServer in 'BarutAliDiag.PipeServer.pas',
+  BarutAliDiag.Form in 'BarutAliDiag.Form.pas' {BarutAliDiagToolForm},
+  BarutAliDiag.Notifier in 'BarutAliDiag.Notifier.pas',
+  BarutAliDiag.Register in 'BarutAliDiag.Register.pas';
+
+end.
