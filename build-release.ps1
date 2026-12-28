@@ -28,7 +28,7 @@ $Files = @(
 )
 $Files += Get-ChildItem $Root -Filter 'BarutAliDiag.*.pas' | ForEach-Object { $_.Name }
 $Files += Get-ChildItem $Root -Filter 'BarutAliDiag.*.dfm' | ForEach-Object { $_.Name }
-foreach ($dir in 'agent', 'icons', 'icons\buttons', 'report') {
+foreach ($dir in 'agent', 'icons', 'icons\buttons', 'report', 'docs\screenshots\en', 'docs\screenshots\tr') {
     $Files += Get-ChildItem (Join-Path $Root $dir) -File | ForEach-Object { "$dir\$($_.Name)" }
 }
 foreach ($f in $Files) {

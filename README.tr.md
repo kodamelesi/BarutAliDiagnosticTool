@@ -4,7 +4,7 @@
 
 Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama paneli. Debug edilen programın CPU, bellek ve kaynak kullanımını, donmaları ve nerede donduğunu, exception'ları, bellekte artan sınıfları, HTTP isteklerini ve SQL sorgularını tek panelde gösterir.
 
-![BarutAli Diagnostic Tool](icons/app-icon.svg)
+![BarutAli Diagnostic Tool: CPU ve bellek grafikleri, Olaylar sekmesinde seçili bir donma ve zamanın geçtiği kod satırları](docs/screenshots/tr/overview.png)
 
 ## Özellikler
 
@@ -36,9 +36,24 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 - **IDE entegrasyonu**: Eklenti ikonu splash screen'de, Tools menüsünde ve **Help > About** eklenti listesinde görünür (`DiagToolIcons.rc` ile gömülür; ikonlar `icons/make-icons.ps1` ile üretilir).
 - **Dil**: Arayüz ve HTML rapor İngilizce ve Türkçedir. Windows arayüz dili Türkçeyse Türkçe, değilse İngilizce görünür; aşağıdaki **Dil** bölümüne bakın.
 
+## Ekran görüntüleri
+
+| | |
+|---|---|
+| ![SQL sekmesi: arka arkaya 6 kez çalışan bir sorgu ve parametreleri](docs/screenshots/tr/sql.png) | ![Backend sekmesi: yavaş bir istek ve yanıtı](docs/screenshots/tr/backend.png) |
+| **SQL**: tekrarlanan sorgular işaretlenir; ayrıntıda parametreler görünür. | **Backend**: HTTP istekleri durum, süre, istek ve yanıtla. |
+| ![Çizelge sekmesi: işlem başına gruplanmış, sırayla çalışan istekler](docs/screenshots/tr/timeline.png) | ![Bellek sekmesi: iki sayım arasında sınıf nesne sayıları](docs/screenshots/tr/memory.png) |
+| **Çizelge**: istekler işlem başına gruplanır; merdiven, sırayla çalıştıklarını gösterir. | **Bellek**: nesneleri iki kez sayın, hangi sınıfların büyüdüğünü görün. |
+| ![Ölçümler sekmesi: iki ölçüm ölçü ölçü karşılaştırılmış](docs/screenshots/tr/measurements.png) | ![HTML rapor: özet, bilgisayar bilgileri ve karşılaştırma](docs/screenshots/tr/report.png) |
+| **Ölçümler**: bir işlemi iki kez ölçün ve karşılaştırın. | **HTML rapor**: hepsi paylaşılabilir tek bir dosyada. |
+
+Ekran görüntüleri, yerel bir test API'si ve bellekteki bir SQLite veritabanıyla çalışan küçük bir demo programla alındı.
+
 ## Kurulum
 
-Gereken: RAD Studio 13 (Delphi 13 Florence). Skia, Delphi 13 ile gelen `Skia.Package.VCL` paketinden kullanılır; başka bir bileşen gerekmez.
+Gereken: RAD Studio 13 (Delphi 13 Florence) veya üstü. Skia, Delphi 13 ile gelen `Skia.Package.VCL` paketinden kullanılır; başka bir bileşen gerekmez.
+
+Daha eski Delphi sürümleri desteklenmez. Kod Skia'ya, Delphi 11'in yüksek DPI splash/About arayüzüne ve satır içi değişkenlere dayandığı için Delphi 11 veya 12'ye taşınabilir; projeyi forklayıp geliştirebilir ya da pull request açabilirsiniz.
 
 1. `BarutAliDiagnosticTool.dproj`'u RAD Studio 13'te aç.
 2. Project Manager'da pakete sağ tıklayıp **Install** de. 64 bit IDE (`bds.exe` 64 bit) kullanıyorsan önce platformu **Windows 64-bit** yap.
@@ -136,6 +151,10 @@ HKEY_CURRENT_USER\Software\Embarcadero\BDS\37.0\BarutAliDiagTool
 
 - Artan sınıfın nesnelerini kimin oluşturduğu veya tuttuğu
 - Donma dışında da çalışan örneklemeli profiler
+
+## Katkı
+
+Hata bildirimleri, öneriler ve pull request'ler [GitHub](https://github.com/kodamelesi/BarutAliDiagnosticTool) üzerinden kabul edilir. Yeni çeviriler `BarutAliDiag.Lang.pas` dosyasına eklenir.
 
 ## Lisans
 

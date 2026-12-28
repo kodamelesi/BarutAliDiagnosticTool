@@ -31,6 +31,9 @@ function LangCode: string;
   combo box items and dialog titles/filters of AOwner and its components
   (texts set in the .dfm). Does nothing when the active language is English. }
 procedure TranslateComponents(AOwner: TComponent);
+{ Month and day names of the active language, for dates written as words
+  (d mmmm yyyy). Numbers keep the user's own Windows settings. }
+function LangDateText(const AFormat: string; ADate: TDateTime): string;
 
 implementation
 
@@ -53,6 +56,17 @@ begin
     Result := 'tr'
   else
     Result := 'en';
+end;
+
+function LangDateText(const AFormat: string; ADate: TDateTime): string;
+var
+  FS: TFormatSettings;
+begin
+  if ActiveLang = dlTR then
+    FS := TFormatSettings.Create('tr-TR')
+  else
+    FS := TFormatSettings.Create('en-US');
+  Result := FormatDateTime(AFormat, ADate, FS);
 end;
 
 function Tx(const S: string): string;
@@ -386,6 +400,9 @@ begin
   Add('%d entries', '%d kayıt');
   Add('%d%% busy', '%%%d işlem');
   Add('%d%% waiting', '%%%d bekleme');
+  Add(' (CPU %d%%)', ' (CPU %%%d)');
+  Add('%d%%', '%%%d');
+  Add(', %d%%', ', %%%d');
   Add('Light / dark theme', 'Açık / koyu tema');
   Add('Memory (RAM)', 'Bellek (RAM)');
 end;

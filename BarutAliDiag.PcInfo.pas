@@ -145,7 +145,7 @@ begin
     Exit;
   S := Format('%d × %d', [Mode.dmPelsWidth, Mode.dmPelsHeight]);
   if Succeeded(GetDpiForMonitor(AMonitor, MDT_EFFECTIVE_DPI, X, Y)) then
-    S := S + Format(', %%%d', [MulDiv(X, 100, 96)]);
+    S := S + Format(Tx(', %d%%'), [MulDiv(X, 100, 96)]);
   if M.dwFlags and MONITORINFOF_PRIMARY <> 0 then
     PNames(AData)^ := [S] + PNames(AData)^
   else
@@ -227,7 +227,9 @@ begin
   begin
     AInfo.IdeName := Services.GetProductIdentifier.Replace('Delphi ', '');
     // 'Delphi 13 and C++Builder 13 Update 2' -> 13.2
-    M := TRegEx.Match(ReadKey('\SOFTWARE\Embarcadero\BDS\37.0\InstalledUpdates',
+    // HKLM altindaki surum anahtari IDE'ninkiyle ayni ad: ...\BDS\37.0
+    M := TRegEx.Match(ReadKey('\SOFTWARE\Embarcadero\BDS\' +
+      ExtractFileName(Services.GetBaseRegistryKey) + '\InstalledUpdates',
       'Main Product Update', KEY_WOW64_32KEY), 'Update (\d+)');
     if M.Success and not AInfo.IdeName.Contains('.') then
       AInfo.IdeName := AInfo.IdeName + '.' + M.Groups[1].Value;

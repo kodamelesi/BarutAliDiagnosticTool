@@ -2198,7 +2198,7 @@ begin
   try
     Groups := TDictionary<string, TReportGroup>.Create;
     Pc := ReadPcInfo;
-    Rep.Chip(riDate, FormatDateTime('d mmmm yyyy hh:nn', Now));
+    Rep.Chip(riDate, LangDateText('d mmmm yyyy hh:nn', Now));
     if Length(FCpuGraph.Samples) > 1 then
     begin
       N := SecondsBetween(FCpuGraph.Samples[0].Time,
@@ -2843,7 +2843,7 @@ begin
   if AFacts.State <> '' then
     Result := Result + ', ' + AFacts.State;
   if not AFacts.Closed and (AFacts.Cpu >= 0) then
-    Result := Result + Format(' (CPU %%%d)', [AFacts.Cpu]);
+    Result := Result + Format(Tx(' (CPU %d%%)'), [AFacts.Cpu]);
 
   N := 0;
   Http := nil;
@@ -3024,7 +3024,7 @@ begin
       begin
         Item := lvHot.Items.Add;
         Item.Caption := IntToStr(L.Ms);
-        Item.SubItems.Add(Format('%%%d', [Min(100, L.Ms * 100 div Max(1, E.Ms))]));
+        Item.SubItems.Add(Format(Tx('%d%%'), [Min(100, L.Ms * 100 div Max(1, E.Ms))]));
         Item.SubItems.Add(StringOfChar(' ', L.Depth * 3) + L.Location);
         Item.SubItems.Add(L.Routine);
         Item.SubItems.Add(L.Inside);
