@@ -134,6 +134,8 @@ type
     btnPause: TButton;
     btnClear: TButton;
     pnlGraphs: TPanel;
+    btnFold: TButton;
+    pnlStrip: TPanel;
     splGraphs: TSplitter;
     pnlFilter: TPanel;
     edFilter: TEdit;
@@ -204,6 +206,7 @@ type
       Selected: Boolean);
     procedure lvErrorsDblClick(Sender: TObject);
     procedure pnlGraphsResize(Sender: TObject);
+    procedure btnFoldClick(Sender: TObject);
     procedure pnlToolsResize(Sender: TObject);
     procedure btnMarkClick(Sender: TObject);
     procedure btnPauseClick(Sender: TObject);
@@ -237,6 +240,8 @@ type
     FSampler: TProcessSampler;
     FReportExe: string;         // son izlenen program
     FCpuGraph: TDiagGraph;
+    FFolded: Boolean;           // grafikler gizli, yerinde tek satirlik serit var
+    FStrip: TDiagStrip;
     FMemGraph: TDiagGraph;
     FTiles: TDiagTiles;
     FLegend: TDiagLegend;
@@ -302,6 +307,7 @@ type
     procedure StartHolders(AVmt: UInt64);
     procedure CheckHolders;
     procedure ShowHolders;
+    procedure SetFolded(AFolded: Boolean);
     procedure ShowHeapDetail(APanel: TPanel; ASplitter: TSplitter; AShow: Boolean);
     procedure StartCreators(const ARow: THeapRow);
     procedure ReadCreators;
@@ -710,6 +716,33 @@ begin
     Result := FREEZE_MS;
 end;
 
+function SavedFolded: Boolean;
+var
+  R: TRegistry;
+begin
+  Result := False;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists('GraphsFolded') then
+      Result := R.ReadInteger('GraphsFolded') <> 0;
+  finally
+    R.Free;
+  end;
+end;
+
+procedure SaveFolded(AValue: Boolean);
+var
+  R: TRegistry;
+begin
+  R := TRegistry.Create;
+  try
+    if R.OpenKey(SettingsKey, True) then
+      R.WriteInteger('GraphsFolded', Ord(AValue));
+  finally
+    R.Free;
+  end;
+end;
+
 function SavedSlowLimit(const AName: string; ADefault: Integer): Integer;
 var
   R: TRegistry;
@@ -979,7 +1012,19 @@ begin
   lvBackend.PopupMenu := FBackendMenu;
   chkTree.Checked := SavedDetailTree;
   pnlGraphsResize(nil);
-
+  FStrip := TDiagStrip.Create(Self);
+  FStrip.Parent := pnlStrip;
+  FStrip.Align := alClient;
+  FStrip.Cursor := crHandPoint;
+  FStrip.ShowHint := True;
+  FStrip.OnClick := btnFoldClick;
+  FStrip.AddCell('CPU', CPU_COLOR, 10);
+  FStrip.AddCell('RAM', MEM_COLOR, 5);
+  FStrip.AddCell('GDI', TAlphaColor($FFB07CF2), 10, 10000);
+  FStrip.AddCell('USER', TAlphaColor($FFF07CB0), 10, 10000);
+  FStrip.AddCell('Handle', TAlphaColor($FF3CC8C8), 10);
+  FStrip.AddCell('Thread', TAlphaColor($FFF0A050), 10);
+  SetFolded(SavedFolded);
   FMeasures := TList<TMeasureResult>.Create;
   ShowCompare;
 
@@ -1116,6 +1161,7 @@ begin
     FCpuGraph.Palette := Palette;
     FMemGraph.Palette := Palette;
     FTiles.Palette := Palette;
+    FStrip.Palette := Palette;
     FLegend.Palette := Palette;
     FTimeline.Palette := Palette;
     FJsonView.Palette := Palette;
@@ -1200,6 +1246,7 @@ begin
     FCpuGraph.Clear;
     FMemGraph.Clear;
     FTiles.Clear;
+  FStrip.Clear;
     ClearHeap; // sinif adresleri surece ozeldir
     ShowWatching;
     StopFreezeWatch;
@@ -1361,6 +1408,44 @@ begin
     RefreshTimeline;
 end;
 
+{ Grafikleri ve sayaclari gizleyip yerine son degerleri gosteren tek satirlik
+  seridi koyar; listelere yer acilir }
+procedure TBarutAliDiagToolForm.SetFolded(AFolded: Boolean);
+begin
+  FFolded := AFolded;
+  DisableAlign;
+  try
+    pnlGraphs.Visible := not AFolded;
+    splGraphs.Visible := not AFolded;
+    pnlStrip.Visible := AFolded;
+    // ustten hizalananlarin sirasi: arac cubugu, serit, grafikler, ayirici, suzgec
+    pnlStrip.Top := pnlTools.Top + pnlTools.Height;
+    pnlGraphs.Top := pnlStrip.Top + pnlStrip.Height;
+    splGraphs.Top := pnlGraphs.Top + pnlGraphs.Height;
+    pnlFilter.Top := splGraphs.Top + splGraphs.Height;
+  finally
+    EnableAlign;
+  end;
+  if AFolded then
+  begin
+    btnFold.Caption := #$25BC;
+    btnFold.Hint := Tx('Show the graphs');
+  end
+  else
+  begin
+    btnFold.Caption := #$25B2;
+    btnFold.Hint := Tx('Hides the graphs to make room for the lists');
+  end;
+  FStrip.Hint := Tx('Show the graphs');
+  FStrip.Redraw;
+end;
+
+procedure TBarutAliDiagToolForm.btnFoldClick(Sender: TObject);
+begin
+  SetFolded(not FFolded);
+  SaveFolded(FFolded);
+end;
+
 procedure TBarutAliDiagToolForm.pnlGraphsResize(Sender: TObject);
 var
   W, H, TileH, LegendH: Integer;
@@ -1404,6 +1489,7 @@ begin
   FCpuGraph.Clear;
   FMemGraph.Clear;
   FTiles.Clear;
+  FStrip.Clear;
   lvEvents.Items.Clear;
   ShowHotLines(0);
   lvBackend.Items.Clear;  // Item.Data kayitlari gosterir, once liste bosalmali
@@ -1453,7 +1539,10 @@ begin
     FCpuGraph.AddValue(S.CpuPercent, '');
     FMemGraph.AddValue(S.PrivateMB, Format('WS %.1f MB', [S.WorkingSetMB]));
     FTiles.AddValues([S.GdiObjects, S.UserObjects, S.Handles, S.Threads]);
-  end;
+    FStrip.AddValues([S.CpuPercent, S.PrivateMB, S.GdiObjects, S.UserObjects, S.Handles, S.Threads],
+      [Format('%.1f %%', [S.CpuPercent]), Format('%.0n MB', [S.PrivateMB + 0.0]),
+       FormatFloat('#,##0', S.GdiObjects), FormatFloat('#,##0', S.UserObjects),
+       FormatFloat('#,##0', S.Handles), FormatFloat('#,##0', S.Threads)]);  end;
 end;
 
 procedure TBarutAliDiagToolForm.UpdateMeasureButton;
@@ -4381,23 +4470,46 @@ end;
 procedure TBarutAliDiagToolForm.OpenSource(const AFileName: string; ALine: Integer);
 var
   Actions: IOTAActionServices;
-  Editors: IOTAEditorServices;
+  Modules: IOTAModuleServices;
+  Module: IOTAModule;
+  Source: IOTASourceEditor;
+  View: IOTAEditView;
   Pos: TOTAEditPos;
+  i: Integer;
 begin
   if not FileExists(AFileName) or
-     not Supports(BorlandIDEServices, IOTAActionServices, Actions) or
-     not Actions.OpenFile(AFileName) then
+     not Supports(BorlandIDEServices, IOTAModuleServices, Modules) then
     Exit;
-  if Supports(BorlandIDEServices, IOTAEditorServices, Editors) and
-     (Editors.TopView <> nil) and
-     SameFileName(Editors.TopView.Buffer.FileName, AFileName) then
+  { Acik birim yeniden acilmaz: OpenFile, formu olan birimde kod ile tasarim
+    arasinda gecis yapar }
+  Module := Modules.FindModule(AFileName);
+  if Module = nil then
   begin
-    Pos.Line := ALine;
-    Pos.Col := 1;
-    Editors.TopView.CursorPos := Pos;
-    Editors.TopView.MoveViewToCursor;
-    Editors.TopView.Paint;
+    if not Supports(BorlandIDEServices, IOTAActionServices, Actions) or
+       not Actions.OpenFile(AFileName) then
+      Exit;
+    Module := Modules.FindModule(AFileName);
+    if Module = nil then
+      Exit;
   end;
+  Source := nil;
+  for i := 0 to Module.ModuleFileCount - 1 do
+    if Supports(Module.ModuleFileEditors[i], IOTASourceEditor, Source) and
+       SameFileName(Source.FileName, AFileName) then
+      Break
+    else
+      Source := nil;
+  if Source = nil then
+    Exit;
+  Source.Show; // tasarim ekrani acik olsa da kod ekranina gecer
+  if Source.EditViewCount = 0 then
+    Exit;
+  View := Source.EditViews[0];
+  Pos.Line := ALine;
+  Pos.Col := 1;
+  View.CursorPos := Pos;
+  View.MoveViewToCursor;
+  View.Paint;
 end;
 
 { ---- Sorgu kanali (MCP sunucusu) ---- }

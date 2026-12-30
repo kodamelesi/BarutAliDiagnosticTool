@@ -3,6 +3,7 @@
 { Skia ile cizilen tanilama grafikleri:
   - TDiagGraph: kart icinde kayan zaman serisi (CPU, bellek)
   - TDiagTiles: kucuk sayac kartlari (GDI, USER, handle, thread)
+  - TDiagStrip: grafikler gizliyken hepsinin tek satirlik ozeti
   Cizim yazilimsaldir (Raster); IDE icinde ekran karti surucusune bagli degildir. }
 
 interface
@@ -124,6 +125,30 @@ type
     procedure AddValues(const AValues: array of Integer);
     procedure Clear;
     property Tiles: TArray<TDiagTile> read FTiles;
+  end;
+
+  TDiagStripCell = record
+    Title, Text: string;
+    Color: TAlphaColor;
+    MinSpan: Single;         // kucuk grafigin en dar deger araligi
+    Limit: Single;           // 0: sinir yok
+    Values: TArray<Single>;  // en yeni sonda
+  end;
+
+  { Grafikler gizliyken gosterilen tek satir: her deger icin ad, son deger ve
+    son bir dakikanin kucuk grafigi }
+  TDiagStrip = class(TDiagCanvasControl)
+  strict private
+    FCells: TArray<TDiagStripCell>;
+  strict protected
+    procedure Draw(const ACanvas: ISkCanvas; const ADest: TRectF;
+      const AOpacity: Single); override;
+  public
+    procedure AddCell(const ATitle: string; AColor: TAlphaColor; AMinSpan: Single;
+      ALimit: Single = 0);
+    procedure AddValues(const AValues: array of Single; const ATexts: array of string);
+    procedure Clear;
+    property OnClick;
   end;
 
 function Fade(AColor: TAlphaColor; AAlpha: Byte): TAlphaColor;
@@ -793,8 +818,124 @@ begin
   end;
 end;
 
-{ TDiagLegend }
+{ TDiagStrip }
 
+procedure TDiagStrip.AddCell(const ATitle: string; AColor: TAlphaColor;
+  AMinSpan, ALimit: Single);
+var
+  Cell: TDiagStripCell;
+begin
+  Cell := Default(TDiagStripCell);
+  Cell.Title := ATitle;
+  Cell.Color := AColor;
+  Cell.MinSpan := AMinSpan;
+  Cell.Limit := ALimit;
+  FCells := FCells + [Cell];
+end;
+
+procedure TDiagStrip.AddValues(const AValues: array of Single;
+  const ATexts: array of string);
+var
+  i: Integer;
+begin
+  for i := 0 to Min(High(FCells), Min(High(AValues), High(ATexts))) do
+  begin
+    if Length(FCells[i].Values) >= TILE_HISTORY then
+      Delete(FCells[i].Values, 0, 1);
+    FCells[i].Values := FCells[i].Values + [AValues[i]];
+    FCells[i].Text := ATexts[i];
+  end;
+  if Visible then
+    Redraw;
+end;
+
+procedure TDiagStrip.Clear;
+var
+  i: Integer;
+begin
+  for i := 0 to High(FCells) do
+  begin
+    FCells[i].Values := nil;
+    FCells[i].Text := '';
+  end;
+  Redraw;
+end;
+
+procedure TDiagStrip.Draw(const ACanvas: ISkCanvas; const ADest: TRectF;
+  const AOpacity: Single);
+var
+  Card, R: TRectF;
+  Pts: TArray<TPointF>;
+  TitleFont, ValueFont: ISkFont;
+  Color: TAlphaColor;
+  Txt: string;
+  i, k, N: Integer;
+  W, Lo, Hi, X0, X1, Top, Bottom: Single;
+begin
+  inherited;
+  if FCells = nil then
+    Exit;
+  Card := RectF(ADest.Left + 8, ADest.Top + 3, ADest.Right - 8, ADest.Bottom - 3);
+  if (Card.Width < 60) or (Card.Height < 24) then
+    Exit;
+  DrawCard(ACanvas, Card);
+  W := Card.Width / Length(FCells);
+  TitleFont := MakeFont(10.5, True);
+  ValueFont := MakeFont(14, True);
+  for i := 0 to High(FCells) do
+  begin
+    R := RectF(Card.Left + i * W, Card.Top, Card.Left + (i + 1) * W, Card.Bottom);
+    if i > 0 then
+      ACanvas.DrawLine(R.Left, R.Top + 7, R.Left, R.Bottom - 7, LinePaint(FPalette.Border, 1));
+    N := Length(FCells[i].Values);
+    Color := FCells[i].Color;
+    Txt := FCells[i].Text;
+    if N = 0 then
+    begin
+      Color := FPalette.Dim;
+      Txt := #$2013;
+    end
+    else if (FCells[i].Limit > 0) and (FCells[i].Values[N - 1] >= FCells[i].Limit * 0.8) then
+      Color := WARN_COLOR;
+    ACanvas.Save;
+    try
+      ACanvas.ClipRect(RectF(R.Left + 1, R.Top + 1, R.Right - 1, R.Bottom - 1));
+      // yazinin saginda kalan yere son bir dakika
+      X0 := R.Left + 10 + Max(TitleFont.MeasureText(FCells[i].Title),
+        ValueFont.MeasureText(Txt)) + 8;
+      X1 := R.Right - 7;
+      if (N >= 2) and (X1 - X0 >= 24) then
+      begin
+        Lo := FCells[i].Values[0];
+        Hi := Lo;
+        for k := 1 to N - 1 do
+        begin
+          Lo := Min(Lo, FCells[i].Values[k]);
+          Hi := Max(Hi, FCells[i].Values[k]);
+        end;
+        // kucuk oynamalar tum yuksekligi kaplamasin
+        if Hi - Lo < FCells[i].MinSpan then
+          Hi := Lo + FCells[i].MinSpan;
+        if Hi <= Lo then
+          Hi := Lo + 1;
+        Top := R.Top + 8;
+        Bottom := R.Bottom - 6;
+        SetLength(Pts, N);
+        for k := 0 to N - 1 do
+          Pts[k] := PointF(X1 - (N - 1 - k) * (X1 - X0) / (TILE_HISTORY - 1),
+            Bottom - 1 - (Bottom - Top - 3) * (FCells[i].Values[k] - Lo) / (Hi - Lo));
+        DrawSeries(ACanvas, Pts, Top, Bottom, Color, 1.3);
+        ACanvas.DrawCircle(Pts[N - 1].X, Pts[N - 1].Y, 2.2, FillPaint(Color));
+      end;
+      TextOut(ACanvas, FCells[i].Title, R.Left + 10, R.Top + 15, TitleFont, FPalette.Dim);
+      TextOut(ACanvas, Txt, R.Left + 10, R.Top + 32, ValueFont, Color);
+    finally
+      ACanvas.Restore;
+    end;
+  end;
+end;
+
+{ TDiagLegend }
 procedure TDiagLegend.CMHintShow(var AMessage: TCMHintShow);
 begin
   inherited;

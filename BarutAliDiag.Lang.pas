@@ -455,6 +455,8 @@ begin
   Add(' (mutual)', ' (karşılıklı)');
   Add('Holders of %s objects', '%s nesnelerini tutanlar');
   Add(' The last %d rows are mutual: the object points to them too; most are its own parts and do not keep it alive.', ' Sondaki %d satır karşılıklı: nesne de onları gösteriyor; çoğu kendi parçasıdır, onu yaşatmaz.');
+  Add('Show the graphs', 'Grafikleri göster');
+  Add('Hides the graphs to make room for the lists', 'Grafikleri gizler; listelere yer açılır');
   Add('Who creates it?', 'Kim oluşturuyor?');
   Add('Show creators', 'Oluşturanları göster');
   Add('Watches the objects of the selected class created from now on; the second press shows which lines created the ones still alive. The program must be built with the DiagAgent.Alloc unit', 'Seçili sınıfın bundan sonra oluşturulan nesnelerini izler; ikinci basışta yaşayanları hangi satırların oluşturduğunu gösterir. Program DiagAgent.Alloc birimiyle derlenmiş olmalı');

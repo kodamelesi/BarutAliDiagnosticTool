@@ -32,6 +32,21 @@
       Caption = '-'
       Layout = tlCenter
     end
+    object btnFold: TButton
+      AlignWithMargins = True
+      Left = 489
+      Top = 2
+      Width = 28
+      Height = 24
+      Margins.Top = 2
+      Margins.Bottom = 2
+      Align = alRight
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 0
+      TabStop = False
+      OnClick = btnFoldClick
+    end
   end
   object pnlTools: TPanel
     Left = 0
@@ -87,6 +102,16 @@
       TabOrder = 3
       OnClick = btnReportClick
     end
+  end
+  object pnlStrip: TPanel
+    Left = 0
+    Top = 62
+    Width = 520
+    Height = 46
+    Align = alTop
+    BevelOuter = bvNone
+    TabOrder = 5
+    Visible = False
   end
   object pnlGraphs: TPanel
     Left = 0
