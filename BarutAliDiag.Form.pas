@@ -22,7 +22,8 @@ uses
   System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, DockForm, ToolsAPI,
   BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
-  BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer;
+  BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
+  BarutAliDiag.Json, BarutAliDiag.JsonView;
 
 type
   { Donma sirasinda olanlar }
@@ -144,6 +145,9 @@ type
     tsBackend: TTabSheet;
     lvBackend: TListView;
     splDetail: TSplitter;
+    pnlDetail: TPanel;
+    pnlDetailBar: TPanel;
+    chkTree: TCheckBox;
     mmDetail: TMemo;
     tsTimeline: TTabSheet;
     sbTimeline: TScrollBar;
@@ -169,6 +173,7 @@ type
     procedure FormDestroy(Sender: TObject);
     procedure lvBackendSelectItem(Sender: TObject; Item: TListItem;
       Selected: Boolean);
+    procedure chkTreeClick(Sender: TObject);
     procedure lvBackendCustomDrawItem(Sender: TCustomListView;
       Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure lvSqlSelectItem(Sender: TObject; Item: TListItem;
@@ -209,6 +214,7 @@ type
     FTiles: TDiagTiles;
     FLegend: TDiagLegend;
     FTimeline: TDiagTimeline;
+    FJsonView: TDiagJsonView;   // Backend ayrintisinin agac gorunumu
     FTimelineDirty: Boolean;    // yeni istek var, cizelge gorununce yenilenir
     FTimer: TTimer;
     FThemeNotifierIndex: Integer;
@@ -297,6 +303,8 @@ type
     function BackendVisible(AEntry: TBackendEntry): Boolean;
     procedure ShowEvent(const AEntry: TEventEntry);
     procedure ShowBackendEntry(AEntry: TBackendEntry);
+    procedure ShowBackendDetail(AEntry: TBackendEntry);
+    procedure FillDetailTree(AEntry: TBackendEntry; const AInfo: TJsonInfo);
     procedure RefreshTimeline;
     procedure TimelineOpen(Sender: TObject);
     function SqlVisible(AEntry: TSqlEntry): Boolean;
@@ -647,6 +655,34 @@ begin
   end;
 end;
 
+{ Backend ayrintisi agac olarak mi gosteriliyor }
+function SavedDetailTree: Boolean;
+var
+  R: TRegistry;
+begin
+  Result := False;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists('DetailTree') then
+      Result := R.ReadInteger('DetailTree') <> 0;
+  finally
+    R.Free;
+  end;
+end;
+
+procedure SaveDetailTree(AValue: Boolean);
+var
+  R: TRegistry;
+begin
+  R := TRegistry.Create;
+  try
+    if R.OpenKey(SettingsKey, True) then
+      R.WriteInteger('DetailTree', Ord(AValue));
+  finally
+    R.Free;
+  end;
+end;
+
 constructor TPanelKeeper.Create;
 begin
   inherited;
@@ -815,6 +851,12 @@ begin
   FTimeline.Align := alClient;
   FTimeline.ScrollBar := sbTimeline;
   FTimeline.OnOpen := TimelineOpen;
+  FJsonView := TDiagJsonView.Create(Self);
+  FJsonView.Parent := pnlDetail;
+  FJsonView.Align := alClient;
+  FJsonView.Visible := False;
+  FJsonView.EmptyText := Tx('Select a request to see its details');
+  chkTree.Checked := SavedDetailTree;
   pnlGraphsResize(nil);
 
   FMeasures := TList<TMeasureResult>.Create;
@@ -947,6 +989,7 @@ begin
     FTiles.Palette := Palette;
     FLegend.Palette := Palette;
     FTimeline.Palette := Palette;
+    FJsonView.Palette := Palette;
     BuildIcons;
   end;
 end;
@@ -1243,6 +1286,7 @@ begin
   ClearHeap;
   mmErrors.Clear;
   mmDetail.Clear;
+  FJsonView.Clear;
   mmSql.Clear;
 end;
 
@@ -2536,29 +2580,124 @@ end;
 
 procedure TBarutAliDiagToolForm.lvBackendSelectItem(Sender: TObject;
   Item: TListItem; Selected: Boolean);
-var
-  E: TBackendEntry;
-  SB: TStringBuilder;
 begin
   if not Selected or (Item = nil) or (Item.Data = nil) then
     Exit;
-  E := TBackendEntry(Item.Data);
+  ShowBackendDetail(TBackendEntry(Item.Data));
+end;
+
+{ Istegi, onay kutusuna gore metin ya da agac olarak gosterir }
+procedure TBarutAliDiagToolForm.ShowBackendDetail(AEntry: TBackendEntry);
+var
+  SB: TStringBuilder;
+  Info: TJsonInfo;
+  Response, Status: string;
+begin
+  Response := PrettyJson(AEntry.ResponseBody, Info);
+  Status := 'Status: ' + IntToStr(AEntry.Status) + Tx('   Duration: ') +
+    IntToStr(AEntry.DurationMs) + ' ms';
+  if AEntry.ResponseBody <> '' then
+    Status := Status + Tx('   Response: ') + BodySummary(Info);
+  if chkTree.Checked then
+  begin
+    FillDetailTree(AEntry, Info);
+    Exit;
+  end;
   SB := TStringBuilder.Create;
   try
-    SB.Append(E.Method).Append(' ').AppendLine(E.Url);
-    SB.Append('Status: ').Append(E.Status)
-      .Append(Tx('   Duration: ')).Append(E.DurationMs).AppendLine(' ms');
-    if E.Error <> '' then
-      SB.Append(Tx('Error: ')).AppendLine(E.Error);
+    SB.Append(AEntry.Method).Append(' ').AppendLine(AEntry.Url);
+    SB.AppendLine(Status);
+    if AEntry.Error <> '' then
+      SB.Append(Tx('Error: ')).AppendLine(AEntry.Error);
     SB.AppendLine('');
     SB.AppendLine(Tx('--- Request ---'));
-    SB.AppendLine(E.RequestBody);
+    SB.AppendLine(PrettyRequest(AEntry.RequestBody));
+    SB.AppendLine('');
     SB.AppendLine(Tx('--- Response ---'));
-    SB.AppendLine(E.ResponseBody);
+    SB.AppendLine(Response);
     mmDetail.Text := SB.ToString;
   finally
     SB.Free;
   end;
+end;
+
+procedure TBarutAliDiagToolForm.FillDetailTree(AEntry: TBackendEntry; const AInfo: TJsonInfo);
+const
+  MAX_LINES = 200;
+var
+  Row, Child: TJsonRow;
+  Part: TRequestPart;
+  Chips: TArray<string>;
+
+  { JSON ise alt dugumleriyle, tek satirsa 'Baslik: deger', degilse satir satir }
+  function AddBody(AParent: TJsonRow; const ATitle, AName, AText: string): TJsonRow;
+  var
+    Root: TJsonNode;
+    Truncated: Boolean;
+    Lines: TArray<string>;
+    Title: string;
+    i: Integer;
+  begin
+    Title := ATitle;
+    if AName <> '' then
+      Title := Title + ' ' + AName;
+    Root := ParseJsonTree(AText, Truncated);
+    if Root <> nil then
+      try
+        Result := FJsonView.AddJson(AParent, Title, Root);
+        if Truncated then
+          FJsonView.AddNote(Result, Tx('... (truncated)'));
+        Exit;
+      finally
+        Root.Free;
+      end;
+    Lines := AText.Split([#13#10, #10]);
+    if Length(Lines) <= 1 then
+      Exit(FJsonView.AddText(AParent, ATitle, IfThen(AName <> '', AName + ' = ') + AText));
+    Result := FJsonView.AddSection(AParent, Title);
+    for i := 0 to Min(High(Lines), MAX_LINES - 1) do
+      if Lines[i].Trim <> '' then
+        FJsonView.AddText(Result, '', Lines[i]);
+  end;
+
+begin
+  Chips := [Format('%d ms', [AEntry.DurationMs])];
+  if AEntry.ResponseBody <> '' then
+    Chips := Chips + [BodySummary(AInfo)];
+  FJsonView.BeginUpdate;
+  try
+    FJsonView.Clear;
+    FJsonView.SetHeader(AEntry.Method, AEntry.Url, AEntry.Status,
+      IfThen(AEntry.Error <> '', Tx('ERROR'), IntToStr(AEntry.Status)), Chips, AEntry.Error);
+    if AEntry.RequestBody.Trim <> '' then
+    begin
+      Row := FJsonView.AddSection(nil, Tx('Request'));
+      for Part in SplitRequest(AEntry.RequestBody) do
+        AddBody(Row, IfThen(Part.Title <> '', Part.Title, Tx('Body')), Part.Name, Part.Text);
+      Row.ExpandAll;
+    end;
+    if AEntry.ResponseBody.Trim <> '' then
+    begin
+      // yanitin ilk iki duzeyi acik gelir; listedeki kayitlar kapalidir
+      Row := AddBody(nil, Tx('Response'), '', AEntry.ResponseBody);
+      Row.Expanded := True;
+      for Child in Row.Items do
+        Child.Expanded := True;
+    end;
+  finally
+    FJsonView.EndUpdate;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.chkTreeClick(Sender: TObject);
+begin
+  FJsonView.Visible := chkTree.Checked;
+  mmDetail.Visible := not chkTree.Checked;
+  SaveDetailTree(chkTree.Checked);
+  mmDetail.Clear;
+  FJsonView.Clear;
+  if (lvBackend.Selected <> nil) and (lvBackend.Selected.Data <> nil) then
+    ShowBackendDetail(TBackendEntry(lvBackend.Selected.Data));
 end;
 
 { Hatali satiri kirmizi, uyari satirini turuncu yazar }

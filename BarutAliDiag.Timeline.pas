@@ -176,25 +176,6 @@ begin
   Result := HEADER_H + Length(G.Items) * ROW_H + GROUP_SPACE;
 end;
 
-{ Sigmayan metni kisaltir; adreste son parcalar ayirt edicidir, bas kesilir }
-function Fit(const AText: string; const AFont: ISkFont; AWidth: Single;
-  ACutStart: Boolean): string;
-begin
-  Result := AText;
-  if AFont.MeasureText(Result) <= AWidth then
-    Exit;
-  while (Result <> '') and (AFont.MeasureText('...' + Result) > AWidth) do
-    if ACutStart then
-      Delete(Result, 1, 1)
-    else
-      SetLength(Result, Length(Result) - 1);
-  if Result <> '' then
-    if ACutStart then
-      Result := '...' + Result
-    else
-      Result := Result + '...';
-end;
-
 { TDiagTimeline }
 
 constructor TDiagTimeline.Create(AOwner: TComponent);

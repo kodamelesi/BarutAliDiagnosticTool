@@ -16,6 +16,7 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 - **Renk açıklaması**: Grafiklerin altındaki satır işaretlerin anlamını gösterir; fareyi üzerine getirince sınırlar da yazar.
 - **Grafik noktaları**: Yavaş veya tekrarlayan kayıtlar turuncu, hatalı HTTP ve SQL kayıtları ile exception'lar kırmızı noktayla grafikte görünür. Fareyi noktaya getirince kaydın özeti çıkar; aynı saniyedekiler tek noktada birleşir (`+2` gibi). Nokta, kaydın panele geldiği, yani isteğin bittiği andır.
 - **Çizelge sekmesi**: HTTP isteklerinin zaman çizelgesi. Yarım saniyeden uzun ara vermeden gelen istekler tek grupta toplanır; bu genelde tek bir işlemdir (form açmak gibi). Basamak gibi sağa kayan çubuklar sırayla, alt alta duranlar aynı anda gitmiştir. Sırayla gitmek 200 ms veya daha fazla süre eklediyse grubun başlığı turuncu olur; istek bir öncekinin cevabına bağlı olabilir, her sıra hata değildir. Fareyi üzerine getirince ayrıntı görünür, çift tıklayınca istek Backend sekmesinde açılır. Arama kutusu çizelgeyi de süzer.
+- **Backend ayrıntısı**: listeden bir istek seçince altta isteğin gövdesi ve başlıkları ile yanıt görünür. JSON girintili yazılır; üstte yanıtın boyutu ve en uzun listenin kayıt sayısı durur. "Ağaç görünümü" kutusu işaretlenince aynı kayıt, açılıp kapanan satırlar olarak çizilir: üstte metod, adres ve durum kartı, değerler türüne göre renkli, kapalı nesnelerin ilk alanları satırında. Satıra tıklamak açar/kapatır, ok tuşları gezdirir, Ctrl+C seçili satırı kopyalar. Ajan 32.000 karakterden uzun gövdeleri kırpar; gelen kısım yine biçimlendirilir ve sonuna `... (kırpıldı)` yazılır.
 - **Donma tespiti**: Program seçilen süreden (250 ms, 500 ms veya 1 sn; Olaylar sekmesindeki kutu) uzun yanıt vermezse Olaylar'a süresiyle yazılır, grafikte kırmızı şeritle işaretlenir. Yanında programın işlem mi yaptığı yoksa beklediği mi (ana iş parçacığının CPU'su) ve o sırada süren en uzun HTTP isteği ile sorgu görünür. Programa kod eklenmez. Açılış ve breakpoint, adımlama, exception duruşları sayılmaz; Delphi'nin kendisi o sırada takıldıysa ve kalan süre sınırın altındaysa donma da yazılmaz.
 - **Donmanın yeri**: Program yanıt vermezken ana iş parçacığının çağrı yığını saniyede yaklaşık 15 kez okunur. Olaylar'da donma satırını seçince altta programın kendi satırları, süreleri ve yüzdeleriyle ağaç halinde görünür; "İçeride" sütunu en içteki satırın o sırada neyi beklediğini gösterir. Çift tıklayınca kod açılır. Satırlar, donma bittikten birkaç saniye sonra gelir.
   - Süreler örneklemeyle bulunur, yaklaşıktır; toplamın %5'inden kısa satırlar gösterilmez.
@@ -40,7 +41,7 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 
 | | |
 |---|---|
-| ![SQL sekmesi: arka arkaya 6 kez çalışan bir sorgu ve parametreleri](docs/screenshots/tr/sql.png) | ![Backend sekmesi: yavaş bir istek ve yanıtı](docs/screenshots/tr/backend.png) |
+| ![SQL sekmesi: arka arkaya 6 kez çalışan bir sorgu ve parametreleri](docs/screenshots/tr/sql.png) | ![Backend sekmesi: bir POST isteği ve ağaç görünümünde yanıtı](docs/screenshots/tr/backend.png) |
 | **SQL**: tekrarlanan sorgular işaretlenir; ayrıntıda parametreler görünür. | **Backend**: HTTP istekleri durum, süre, istek ve yanıtla. |
 | ![Çizelge sekmesi: işlem başına gruplanmış, sırayla çalışan istekler](docs/screenshots/tr/timeline.png) | ![Bellek sekmesi: iki sayım arasında sınıf nesne sayıları](docs/screenshots/tr/memory.png) |
 | **Çizelge**: istekler işlem başına gruplanır; merdiven, sırayla çalıştıklarını gösterir. | **Bellek**: nesneleri iki kez sayın, hangi sınıfların büyüdüğünü görün. |
@@ -140,6 +141,8 @@ Süre, sunucunun ilk yanıtına kadardır. UniDAC, FireDAC ve ADO'da SELECT içi
 | `BarutAliDiag.Graph` | Skia ile çizilen grafik ve sayaç kartları |
 | `BarutAliDiag.Form` | Dockable panel (grafikler, olay, Backend, SQL ve ölçüm listeleri) |
 | `BarutAliDiag.PipeServer` | Ajanlardan gelen kayıtları dinler, birden çok istemci bağlanabilir |
+| `BarutAliDiag.Json` | Backend ayrıntısındaki JSON'u girintiler ya da ağaç görünümü için ayrıştırır, ajan gövdeyi kırpmış olsa da; istek satırlarını sadeleştirir |
+| `BarutAliDiag.JsonView` | Backend ayrıntısının Skia ile çizilen ağaç görünümü: üstte metod, adres ve durum kartı, altında açılıp kapanan satırlar |
 | `BarutAliDiag.Notifier` | IOTADebuggerNotifier — süreç/breakpoint olayları |
 | `BarutAliDiag.Lang` | Dil desteği: İngilizce kaynak metinler ve Türkçe karşılıkları |
 | `BarutAliDiag.Register` | Menü + ikon, splash/about kaydı, desktop kaydı, notifier kurulumu |

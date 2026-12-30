@@ -290,22 +290,58 @@
         Cursor = crVSplit
         Align = alBottom
       end
-      object mmDetail: TMemo
+      object pnlDetail: TPanel
         Left = 0
         Top = 132
         Width = 512
         Height = 150
         Align = alBottom
-        Font.Charset = DEFAULT_CHARSET
-        Font.Color = clWindowText
-        Font.Height = -12
-        Font.Name = 'Consolas'
-        Font.Style = []
-        ParentFont = False
-        ReadOnly = True
-        ScrollBars = ssBoth
+        BevelOuter = bvNone
         TabOrder = 1
-        WordWrap = False
+        object pnlDetailBar: TPanel
+          Left = 0
+          Top = 0
+          Width = 512
+          Height = 22
+          Align = alTop
+          BevelOuter = bvNone
+          TabOrder = 0
+          object chkTree: TCheckBox
+            AlignWithMargins = True
+            Left = 4
+            Top = 2
+            Width = 180
+            Height = 18
+            Hint = 'Shows the request and response as collapsible nodes; Ctrl+C copies the selected row'
+            Margins.Left = 4
+            Margins.Top = 2
+            Margins.Right = 0
+            Margins.Bottom = 2
+            Align = alLeft
+            Caption = 'Tree view'
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 0
+            OnClick = chkTreeClick
+          end
+        end
+        object mmDetail: TMemo
+          Left = 0
+          Top = 22
+          Width = 512
+          Height = 128
+          Align = alClient
+          Font.Charset = DEFAULT_CHARSET
+          Font.Color = clWindowText
+          Font.Height = -12
+          Font.Name = 'Consolas'
+          Font.Style = []
+          ParentFont = False
+          ReadOnly = True
+          ScrollBars = ssBoth
+          TabOrder = 1
+          WordWrap = False
+        end
       end
     end
     object tsTimeline: TTabSheet

@@ -16,6 +16,7 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 - **Legend**: the line under the graphs explains the markers; hover over it to see the limits too.
 - **Graph markers**: slow or repeated entries appear as orange dots, failed HTTP and SQL entries and exceptions as red dots. Hover over a dot for a summary; entries in the same second are merged into one dot (`+2`). A dot marks the moment the entry reached the panel, i.e. when the request finished.
 - **Timeline tab**: a timeline of HTTP requests. Requests with no gap longer than half a second are grouped; such a group is usually one action (opening a form, for example). Bars shifting to the right like stairs ran one after another, bars stacked under each other ran at the same time. If running one after another added 200 ms or more, the group title is orange; a request may depend on the response of the previous one, so not every sequence is a mistake. Hover for details, double-click to open the request in the Backend tab. The search box filters the timeline too.
+- **Backend details**: select a request in the list to see its body, headers and response below. JSON is indented; the response size and the item count of the longest list are shown on top. With the "Tree view" box checked the same entry is drawn as collapsible rows: a card with the method, address and status on top, values coloured by type, and the first fields of a closed object on its row. Click a row to open or close it, move with the arrow keys, Ctrl+C copies the selected row. The agent cuts bodies longer than 32,000 characters; the part that arrived is still formatted and ends with `... (truncated)`.
 - **Freeze detection**: when the program does not respond for longer than the selected time (250 ms, 500 ms or 1 s; the box on the Events tab) it is written to Events with its duration and marked on the graph with a red band. It also shows whether the program was busy or waiting (CPU of the main thread) and the longest HTTP request and query running at that time. No code is added to the program. Start-up and stops at breakpoints, stepping and exceptions are not counted; if Delphi itself stalled at that moment and the remaining time is below the limit, no freeze is written.
 - **Where it froze**: while the program is not responding, the call stack of the main thread is read about 15 times a second. Select a freeze on the Events tab to see the program's own lines below it as a tree, with their durations and percentages; the "Inside" column shows what the innermost line was waiting for. Double-click to open the code. The lines arrive a few seconds after the freeze ends.
   - Durations come from sampling and are approximate; lines below 5% of the total are not shown.
@@ -40,7 +41,7 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 
 | | |
 |---|---|
-| ![SQL tab: a query that ran 6 times in a row, with its parameters](docs/screenshots/en/sql.png) | ![Backend tab: a failed POST request with its request body](docs/screenshots/en/backend.png) |
+| ![SQL tab: a query that ran 6 times in a row, with its parameters](docs/screenshots/en/sql.png) | ![Backend tab: a POST request with its response shown as a collapsible tree](docs/screenshots/en/backend.png) |
 | **SQL**: repeated queries are flagged; the details show the parameters. | **Backend**: HTTP requests with status, duration, request and response. |
 | ![Timeline tab: requests grouped per action, running one after another](docs/screenshots/en/timeline.png) | ![Memory tab: class instance counts compared between two counts](docs/screenshots/en/memory.png) |
 | **Timeline**: requests grouped per action; stairs mean they ran one after another. | **Memory**: count objects twice and see which classes keep growing. |
@@ -150,6 +151,8 @@ Translations live in `BarutAliDiag.Lang.pas`: the English texts are the keys, an
 | `BarutAliDiag.Graph` | Graphs and counter tiles drawn with Skia |
 | `BarutAliDiag.Form` | Dockable panel (graphs, event, Backend, SQL and measurement lists) |
 | `BarutAliDiag.PipeServer` | Listens for entries from the agents; several clients can connect |
+| `BarutAliDiag.Json` | Indents the JSON in the Backend details or parses it for the tree view, also when the agent cut the body short; tidies the request lines |
+| `BarutAliDiag.JsonView` | Tree view of the Backend details drawn with Skia: a card with method, address and status on top, collapsible rows below |
 | `BarutAliDiag.Notifier` | IOTADebuggerNotifier: process and breakpoint events |
 | `BarutAliDiag.Lang` | Language support: English source texts and their Turkish translations |
 | `BarutAliDiag.Register` | Menu and icon, splash/about entries, desktop registration, notifier setup |

@@ -49,6 +49,8 @@ contains
   BarutAliDiag.PcInfo in 'BarutAliDiag.PcInfo.pas',
   BarutAliDiag.Report in 'BarutAliDiag.Report.pas',
   BarutAliDiag.PipeServer in 'BarutAliDiag.PipeServer.pas',
+  BarutAliDiag.Json in 'BarutAliDiag.Json.pas',
+  BarutAliDiag.JsonView in 'BarutAliDiag.JsonView.pas',
   BarutAliDiag.Form in 'BarutAliDiag.Form.pas' {BarutAliDiagToolForm},
   BarutAliDiag.Notifier in 'BarutAliDiag.Notifier.pas',
   BarutAliDiag.Register in 'BarutAliDiag.Register.pas';

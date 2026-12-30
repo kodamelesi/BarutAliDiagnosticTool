@@ -127,6 +127,9 @@ type
   end;
 
 function Fade(AColor: TAlphaColor; AAlpha: Byte): TAlphaColor;
+{ Sigmayan metni '...' ile kisaltir; ACutStart ise bas taraf kesilir }
+function Fit(const AText: string; const AFont: ISkFont; AWidth: Single;
+  ACutStart: Boolean): string;
 function FillPaint(AColor: TAlphaColor): ISkPaint;
 function LinePaint(AColor: TAlphaColor; AWidth: Single): ISkPaint;
 
@@ -167,6 +170,40 @@ function Fade(AColor: TAlphaColor; AAlpha: Byte): TAlphaColor;
 begin
   TAlphaColorRec(Result).Color := AColor;
   TAlphaColorRec(Result).A := AAlpha;
+end;
+
+function Fit(const AText: string; const AFont: ISkFont; AWidth: Single;
+  ACutStart: Boolean): string;
+const
+  DOTS = '...';
+var
+  Lo, Hi, Mid: Integer;
+
+  function Part(ALen: Integer): string;
+  begin
+    if ACutStart then
+      Result := DOTS + Copy(AText, Length(AText) - ALen + 1, ALen)
+    else
+      Result := Copy(AText, 1, ALen) + DOTS;
+  end;
+
+begin
+  if AFont.MeasureText(AText) <= AWidth then
+    Exit(AText);
+  // sigan en uzun parca; uzun degerlerde karakter karakter kisaltmak yavastir
+  Lo := 0;
+  Hi := Length(AText) - 1;
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if AFont.MeasureText(Part(Mid)) <= AWidth then
+      Lo := Mid
+    else
+      Hi := Mid - 1;
+  end;
+  if Lo = 0 then
+    Exit('');
+  Result := Part(Lo);
 end;
 
 function FillPaint(AColor: TAlphaColor): ISkPaint;
