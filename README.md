@@ -149,6 +149,7 @@ The panel must be open and the program must run under the debugger. No dependenc
 | `diag_events`, `diag_event` | Events; what happened during a freeze and its code lines |
 | `diag_errors` | Exceptions and their call stacks |
 | `diag_memory`, `diag_count_objects` | Object counts by class; starts a new count |
+| `diag_find_holders` | Searches who holds the objects of a class; the result is the `holders` part of the `diag_memory` reply |
 | `diag_measurements`, `diag_measure` | Measurements and their comparison; starts or stops a measurement |
 | `diag_clear`, `diag_report` | Clears the panel; saves the HTML report |
 

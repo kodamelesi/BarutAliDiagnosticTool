@@ -285,6 +285,7 @@ type
     FHolderJob: THeapHolderScan; // suren "kim tutuyor" aramasi
     FHolders: THeapHolders;      // son aramanin sonucu; Name bos: yok
     procedure CheckHeap;
+    procedure StartHolders(AVmt: UInt64);
     procedure CheckHolders;
     procedure ShowHolders;
     procedure ClearHeap;
@@ -1683,7 +1684,12 @@ begin
   if (FHolderJob <> nil) or (FSampler.Pid = 0) or
      not HeapRowOf(lvHeap.Selected, R) or not R.IsClass then
     Exit;
-  FHolderJob := THeapHolderScan.Create(FSampler.Pid, R.Vmt);
+  StartHolders(R.Vmt);
+end;
+
+procedure TBarutAliDiagToolForm.StartHolders(AVmt: UInt64);
+begin
+  FHolderJob := THeapHolderScan.Create(FSampler.Pid, AVmt);
   UpdateHeapButton;
 end;
 
@@ -1711,6 +1717,9 @@ begin
 end;
 
 function HoldersNote(const AHolders: THeapHolders): string;
+var
+  Row: THolderRow;
+  Mutual: Integer;
 begin
   if AHolders.Error <> '' then
     Exit(AHolders.Error);
@@ -1721,6 +1730,12 @@ begin
     Result := Result + Tx(' A holder was found for all of them.')
   else
     Result := Result + Format(Tx(' No holder was found for %.0n objects: leaked, or only in a local variable.'), [AHolders.Unheld + 0.0]);
+  Mutual := 0;
+  for Row in AHolders.Rows do
+    if Row.Mutual then
+      Inc(Mutual);
+  if Mutual > 0 then
+    Result := Result + Format(Tx(' The last %d rows are mutual: the object points to them too; most are its own parts and do not keep it alive.'), [Mutual]);
   if AHolders.Skipped > 0 then
     Result := Result + Tx(' Part of the memory could not be read; the list may be incomplete.');
 end;
@@ -1729,6 +1744,7 @@ procedure TBarutAliDiagToolForm.ShowHolders;
 var
   Row: THolderRow;
   Item: TListItem;
+  Via: string;
 begin
   if (FHolders.Name <> '') <> pnlHolders.Visible then
   begin
@@ -1748,7 +1764,10 @@ begin
         Break;
       Item := lvHolders.Items.Add;
       Item.Caption := Row.Name;
-      Item.SubItems.Add(HolderViaText(Row.Via));
+      Via := HolderViaText(Row.Via);
+      if Row.Mutual then
+        Via := Via + Tx(' (mutual)');
+      Item.SubItems.Add(Via);
       Item.SubItems.Add(Format('%.0n', [Row.Holders + 0.0]));
       Item.SubItems.Add(Format('%.0n', [Row.Refs + 0.0]));
       Item.SubItems.Add(Row.UnitName);
@@ -4480,8 +4499,8 @@ var
   const
     HOLDER_VIA_JSON: array[THolderVia] of string = ('field', 'interface', 'list or array');
   var
-    Arr: TJSONArray;
-    O: TJSONObject;
+    Arr, Parts: TJSONArray;
+    O, Holders: TJSONObject;
     Rows: TArray<THeapRow>;
     R: THeapRow;
     H: THolderRow;
@@ -4522,20 +4541,36 @@ var
       Arr.Add(O);
     end;
     // son "kim tutuyor" aramasi
+    AReply.AddPair('searching_holders', TJSONBool.Create(FHolderJob <> nil));
     if FHolders.Name <> '' then
     begin
-      O := TJSONObject.Create;
-      AReply.AddPair('holders', O);
-      O.AddPair('class', FHolders.Name);
-      O.AddPair('note', HoldersNote(FHolders));
-      O.AddPair('instances', TJSONNumber.Create(FHolders.Instances));
-      O.AddPair('without_holder', TJSONNumber.Create(FHolders.Unheld));
+      Holders := TJSONObject.Create;
+      AReply.AddPair('holders', Holders);
+      Holders.AddPair('class', FHolders.Name);
+      if FHolders.UnitName <> '' then
+        Holders.AddPair('unit', FHolders.UnitName);
+      Holders.AddPair('note', HoldersNote(FHolders));
+      Holders.AddPair('instances', TJSONNumber.Create(FHolders.Instances));
+      Holders.AddPair('without_holder', TJSONNumber.Create(FHolders.Unheld));
       Arr := TJSONArray.Create;
-      O.AddPair('held_by', Arr);
+      Holders.AddPair('held_by', Arr);
+      Parts := nil;
       for H in FHolders.Rows do
       begin
+        if H.Mutual then
+        begin
+          // nesnenin de gosterdikleri: cogu kendi parcasi
+          if Parts = nil then
+          begin
+            Parts := TJSONArray.Create;
+            Holders.AddPair('mutual_mostly_own_parts', Parts);
+          end;
+          if Parts.Count < Limit then
+            Parts.Add(Format('%s (%d)', [H.Name, H.Holders]));
+          Continue;
+        end;
         if Arr.Count >= Limit then
-          Break;
+          Continue;
         O := TJSONObject.Create;
         O.AddPair('holder', H.Name);
         if H.UnitName <> '' then
@@ -4611,6 +4646,38 @@ var
     AReply.AddPair('measurements', TJSONNumber.Create(FMeasures.Count));
   end;
 
+  procedure FindHolders;
+  var
+    Name, AUnit: string;
+    R, Found: THeapRow;
+    Matches: Integer;
+  begin
+    NeedProcess;
+    Name := AQuery.GetValue<string>('class', '');
+    AUnit := AQuery.GetValue<string>('unit', '');
+    if Name = '' then
+      raise Exception.Create('"class" is required');
+    if FHolderJob <> nil then
+      raise Exception.Create('A search is already running');
+    Matches := 0;
+    for R in FHeapRows do
+      if R.IsClass and SameText(R.Name, Name) and
+         ((AUnit = '') or SameText(R.UnitName, AUnit)) then
+      begin
+        Found := R;
+        Inc(Matches);
+      end;
+    if Matches = 0 then
+      raise Exception.CreateFmt('Class "%s" is not in the last count; run "count_objects" ' +
+        'first and use the name as "memory" lists it', [Name]);
+    if Matches > 1 then
+      raise Exception.CreateFmt('%d classes are named "%s"; pass "unit" too', [Matches, Name]);
+    StartHolders(Found.Vmt);
+    AReply.AddPair('started', TJSONBool.Create(FHolderJob <> nil));
+    AReply.AddPair('note', 'The search takes a moment; read "memory" until ' +
+      'searching_holders is false, then see "holders"');
+  end;
+
   procedure SaveReportTo;
   var
     Path: string;
@@ -4660,6 +4727,8 @@ begin
     AReply.AddPair('started', TJSONBool.Create(FHeapJob <> nil));
     AReply.AddPair('note', 'The count takes a few seconds; read "memory" until counting is false');
   end
+  else if ACmd = 'find_holders' then
+    FindHolders
   else if ACmd = 'clear' then
   begin
     btnClearClick(nil);

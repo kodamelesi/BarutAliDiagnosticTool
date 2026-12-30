@@ -66,6 +66,7 @@ type
     Name: string;
     UnitName: string;
     Via: THolderVia;
+    Mutual: Boolean;    // aranan nesne de tutani tutuyor: cogunlukla kendi parcasi
     Holders: Integer;   // tutan nesne sayisi
     Refs: Integer;      // tuttuklari isaretci sayisi
   end;
@@ -77,7 +78,7 @@ type
     UnitName: string;
     Instances: Integer; // bulunan nesne
     Unheld: Integer;    // hicbir isaretci bulunamayan nesne
-    Rows: TArray<THolderRow>; // en cok tutan basta
+    Rows: TArray<THolderRow>; // karsilikli olmayanlar, en cok tutan basta
     Skipped: Integer;
     Error: string;
   end;
@@ -117,6 +118,7 @@ type
     function ReadName(AAddress: UInt64): string;
     function Ptr(P: PByte): UInt64; inline;
     function InImage(AAddress: UInt64): Boolean;
+    function AncestorSize(AVmt: UInt64; const AName: string): Integer;
     function OpenTarget: Boolean;
     procedure Scan;
     procedure FindFeedPool;
@@ -158,7 +160,9 @@ type
        tutandir, dizi veya liste blogundaysa blok not edilir
     3. not edilen bloklari gosteren alanlar aranir (listenin sahibi)
     Modullerin global degiskenleri de taranir. Yigindaki yerel degiskenler
-    taranmaz. Tarama tahminidir: birakilmis ama uzerine yazilmamis bir isaretci
+    taranmaz. Aranan nesnenin kendi alanlarinda gosterdigi bir nesne onu
+    tutuyorsa tutma "karsilikli" isaretlenir: bir formun bilesenleri gibi,
+    nesnenin kendi parcalari sahiplerini geri gosterir ama onu yasatmaz. Tarama tahminidir: birakilmis ama uzerine yazilmamis bir isaretci
     de tutma gibi gorunur. }
   THeapHolderScan = class(THeapWalker)
   private type
@@ -176,6 +180,9 @@ type
     FSpans: TList<TSpan>;                // o gecisin aradigi: FTargets veya FArrays
     FLow, FHigh: UInt64;
     FHitRefs: Integer;                   // 3. geciste: bulunan dizilerin tuttuklari
+    FOwned: TDictionary<UInt64, Boolean>; // aranan nesnelerin alanlarinin gosterdigi adresler
+    FAbove: TDictionary<UInt64, Boolean>; // aranan nesnelerin sahipleri ve ebeveynleri
+    FOwnerAt, FParentAt: Cardinal; // TComponent.FOwner ve TControl.FParent'in yeri; 0: yok
     FEdges: TDictionary<Int64, Integer>; // tutan, yol -> FRows sirasi
     FRows: TList<THolderRow>;
     FResult: THeapHolders;
@@ -183,8 +190,11 @@ type
     function Find(AAddress: UInt64): Integer;
     procedure CountRefs(ASelf: UInt64; P: PByte; ALen: Cardinal;
       var ADirect, AInterior: Integer);
-    procedure AddEdge(AHolder: Integer; AVia: THolderVia; AHolders, ARefs: Integer);
-    procedure Edge(AHolder, ADirect, AInterior: Integer);
+    procedure AddEdge(AHolder: Integer; AVia: THolderVia; AMutual: Boolean;
+      AHolders, ARefs: Integer);
+    procedure Edge(AHolder: Integer; AMutual: Boolean; ADirect, AInterior: Integer);
+    procedure NoteOwned(P: PByte; ALen: Cardinal);
+    function Mutual(AAddress: UInt64): Boolean;
     procedure ScanOutside;
   protected
     procedure Block(AAddress: UInt64; P: PByte; ASize: Cardinal); override;
@@ -606,6 +616,39 @@ begin
   FClasses.Add(AVmt, Result);
 end;
 
+{ Sinif AName'den turuyorsa (ya da kendisiyse) o atanin nesne boyu, degilse 0 }
+function THeapWalker.AncestorSize(AVmt: UInt64; const AName: string): Integer;
+var
+  B: array[0..VMT_BYTES - 1] of Byte;
+  Shift, Depth: Integer;
+  Parent: UInt64;
+
+  function Field(AOffset: Integer): UInt64;
+  begin
+    Result := Ptr(@B[VMT_BYTES - AOffset * (FPtr div 4) - Shift]);
+  end;
+
+begin
+  Result := 0;
+  for Depth := 1 to 64 do
+  begin
+    if not InImage(AVmt) or not ReadMem(AVmt - VMT_BYTES, @B, VMT_BYTES) then
+      Exit;
+    Shift := 0;
+    if FTarget64 then
+      Shift := 3 * FPtr;
+    if Field(88) <> AVmt then
+      Shift := 0;
+    if Field(88) <> AVmt then // vmtSelfPtr
+      Exit;
+    if ReadName(Field(56)) = AName then
+      Exit(Integer(Cardinal(Field(52))));
+    Parent := Field(48); // vmtParent: atanin VMT'sini tutan yer
+    if (Parent = 0) or not ReadPtr(Parent, AVmt) then
+      Exit;
+  end;
+end;
+
 { Blok bir nesneyse sinifinin sirasi, degilse -1 }
 function THeapWalker.ObjectOf(P: PByte): Integer;
 var
@@ -869,6 +912,8 @@ begin
   inherited;
   FTargets.Free;
   FArrays.Free;
+  FOwned.Free;
+  FAbove.Free;
   FEdges.Free;
   FRows.Free;
 end;
@@ -937,18 +982,48 @@ begin
   end;
 end;
 
+{ Aranan nesnenin alanlarindaki isaretcileri not eder }
+procedure THeapHolderScan.NoteOwned(P: PByte; ALen: Cardinal);
+const
+  MAX_OWNED = 4000000;
+var
+  Offset: Cardinal;
+  V: UInt64;
+begin
+  Offset := FPtr; // ilk alan VMT
+  while (Offset + Cardinal(FPtr) <= ALen) and (FOwned.Count < MAX_OWNED) do
+  begin
+    V := Ptr(P + Offset);
+    if (V > $10000) and (V and 3 = 0) and not InImage(V) then
+      if (Offset = FOwnerAt) or (Offset = FParentAt) then
+        FAbove.AddOrSetValue(V, True)
+      else
+        FOwned.AddOrSetValue(V, True);
+    Inc(Offset, FPtr);
+  end;
+end;
+
+{ Aranan nesne de bu adresi gosteriyor mu? Sahibi ve ebeveyni nesnenin parcasi
+  degil, onu tutanlardir; baska bir alandan gosterilseler de (TControl'un kok
+  kontrolu gibi) sayilmazlar }
+function THeapHolderScan.Mutual(AAddress: UInt64): Boolean;
+begin
+  Result := FOwned.ContainsKey(AAddress) and not FAbove.ContainsKey(AAddress);
+end;
+
 procedure THeapHolderScan.AddEdge(AHolder: Integer; AVia: THolderVia;
-  AHolders, ARefs: Integer);
+  AMutual: Boolean; AHolders, ARefs: Integer);
 var
   Key: Int64;
   k: Integer;
   R: THolderRow;
 begin
-  Key := (Int64(AHolder) + 16) * 4 + Ord(AVia);
+  Key := ((Int64(AHolder) + 16) * 4 + Ord(AVia)) * 2 + Ord(AMutual);
   if not FEdges.TryGetValue(Key, k) then
   begin
     R := Default(THolderRow);
     R.Via := AVia;
+    R.Mutual := AMutual;
     R.IsClass := AHolder >= 0;
     if R.IsClass then
     begin
@@ -965,17 +1040,18 @@ begin
 end;
 
 { Bir blogun taramasi bitti: buldugu tutmalari kaydeder }
-procedure THeapHolderScan.Edge(AHolder, ADirect, AInterior: Integer);
+procedure THeapHolderScan.Edge(AHolder: Integer; AMutual: Boolean;
+  ADirect, AInterior: Integer);
 begin
   if FPass = 2 then
   begin
     if ADirect > 0 then
-      AddEdge(AHolder, hvField, 1, ADirect);
+      AddEdge(AHolder, hvField, AMutual, 1, ADirect);
     if AInterior > 0 then
-      AddEdge(AHolder, hvInterior, 1, AInterior);
+      AddEdge(AHolder, hvInterior, AMutual, 1, AInterior);
   end
   else if ADirect + AInterior > 0 then
-    AddEdge(AHolder, hvArray, 1, FHitRefs);
+    AddEdge(AHolder, hvArray, AMutual, 1, FHitRefs);
 end;
 
 procedure THeapHolderScan.Block(AAddress: UInt64; P: PByte; ASize: Cardinal);
@@ -993,6 +1069,7 @@ begin
       S.First := AAddress;
       S.Last := AAddress + Min(Len, FInstSize) - 1;
       FTargets.Add(S);
+      NoteOwned(P, Min(Len, FInstSize));
     end;
     Exit;
   end;
@@ -1007,13 +1084,13 @@ begin
       Len := FItems.List[k].InstSize;
     if Len > Cardinal(FPtr) then
       CountRefs(AAddress, P + FPtr, Len - Cardinal(FPtr), D, I);
-    Edge(k, D, I);
+    Edge(k, Mutual(AAddress), D, I);
   end
   else if not IsString(P, ASize) then
   begin
     CountRefs(AAddress, P, Len, D, I);
     if FPass = 3 then
-      Edge(HOLDER_BLOCK, D, I)
+      Edge(HOLDER_BLOCK, False, D, I)
     else if D + I > 0 then
     begin
       S := Default(TSpan);
@@ -1077,7 +1154,7 @@ begin
   begin
     ScanRange(R, False);
     if FPass = 3 then
-      Edge(HOLDER_BLOCK, D, I)
+      Edge(HOLDER_BLOCK, False, D, I)
     else if D + I > 0 then
     begin
       S := Default(TSpan);
@@ -1093,14 +1170,14 @@ begin
     if FPass = 3 then
     begin
       if D + I > 0 then
-        AddEdge(HOLDER_GLOBAL, hvArray, D + I, FHitRefs);
+        AddEdge(HOLDER_GLOBAL, hvArray, False, D + I, FHitRefs);
     end
     else
     begin
       if D > 0 then
-        AddEdge(HOLDER_GLOBAL, hvField, D, D);
+        AddEdge(HOLDER_GLOBAL, hvField, False, D, D);
       if I > 0 then
-        AddEdge(HOLDER_GLOBAL, hvInterior, I, I);
+        AddEdge(HOLDER_GLOBAL, hvInterior, False, I, I);
     end;
   end;
 end;
@@ -1108,7 +1185,7 @@ end;
 procedure THeapHolderScan.Execute;
 var
   Start: UInt64;
-  k: Integer;
+  k, Size: Integer;
 
   procedure Search;
   var
@@ -1134,7 +1211,7 @@ var
       ScanOutside;
       for S in FArrays do
         if not S.Held then
-          AddEdge(HOLDER_NONE, hvArray, 1, S.Refs);
+          AddEdge(HOLDER_NONE, hvArray, False, 1, S.Refs);
     end;
     for S in FTargets do
       if not S.Held then
@@ -1148,6 +1225,8 @@ begin
   try
     FTargets := TList<TSpan>.Create;
     FArrays := TList<TSpan>.Create;
+    FOwned := TDictionary<UInt64, Boolean>.Create;
+    FAbove := TDictionary<UInt64, Boolean>.Create;
     FEdges := TDictionary<Int64, Integer>.Create;
     FRows := TList<THolderRow>.Create;
     if Prepare then
@@ -1160,11 +1239,22 @@ begin
         FResult.Name := FItems.List[k].Name;
         FResult.UnitName := FItems.List[k].UnitName;
         FInstSize := Max(FItems.List[k].InstSize, FPtr);
+        { bilesenlerde ilk alan sahibi, kontrollerde TComponent'in alanlarindan
+          sonraki ilk alan ebeveynidir (boyun sonundaki gizli alan haric) }
+        Size := AncestorSize(FVmt, 'TComponent');
+        if Size > FPtr then
+        begin
+          FOwnerAt := FPtr;
+          if AncestorSize(FVmt, 'TControl') > 0 then
+            FParentAt := Size - FPtr;
+        end;
         Search;
         FRows.Sort(TComparer<THolderRow>.Construct(
           function(const A, B: THolderRow): Integer
           begin
-            Result := CompareValue(B.Refs, A.Refs);
+            Result := Ord(A.Mutual) - Ord(B.Mutual);
+            if Result = 0 then
+              Result := CompareValue(B.Refs, A.Refs);
             if Result = 0 then
               Result := CompareText(A.Name, B.Name);
           end));

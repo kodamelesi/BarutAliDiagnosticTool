@@ -150,6 +150,7 @@ Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; No
 | `diag_events`, `diag_event` | Olaylar; bir donmanın sırasında olanlar ve kod satırları |
 | `diag_errors` | Exception'lar ve çağrı yığınları |
 | `diag_memory`, `diag_count_objects` | Sınıflara göre nesne sayıları; yeni sayım başlatır |
+| `diag_find_holders` | Bir sınıfın nesnelerini kimin tuttuğunu arar; sonuç `diag_memory` yanıtının `holders` bölümünde |
 | `diag_measurements`, `diag_measure` | Ölçümler ve karşılaştırma; ölçümü başlatır/bitirir |
 | `diag_clear`, `diag_report` | Paneli temizler; HTML raporu kaydeder |
 
