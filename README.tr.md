@@ -134,6 +134,12 @@ Kayıt (Claude Code, bütün projeler için):
 claude mcp add --scope user barutali-diagnostic-tool -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
 ```
 
+Betik kendini bu kullanıcıda kurulu olan ajanlara da (Claude Code, Cursor, Gemini CLI, Codex) ekleyebilir; `--unregister` geri çıkarır. Yalnızca kendi kaydına dokunur.
+
+```
+node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js" --register
+```
+
 Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; Node.js 18 veya üstü yeter.
 
 | Araç | Ne yapar |

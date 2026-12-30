@@ -14,11 +14,17 @@
  *
  * Register (Claude Code):
  *   claude mcp add barutali-diagnostic-tool -- node <path>\diag-mcp.js
+ * Or let the script add itself to the agents of this user (Claude Code,
+ * Cursor, Gemini CLI, Codex), and remove itself again:
+ *   node diag-mcp.js --register
+ *   node diag-mcp.js --unregister
  * No dependencies; Node.js 18 or newer.
  */
 'use strict';
 const net = require('net');
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const readline = require('readline');
 
 const PIPE_PREFIX = 'BarutAliDiagToolQuery-';
@@ -180,9 +186,105 @@ async function handle(message) {
   }
 }
 
-readline.createInterface({ input: process.stdin }).on('line', line => {
-  if (!line.trim()) return;
-  let message;
-  try { message = JSON.parse(line); } catch { return; }
-  handle(message);
-});
+/* ---- Registration with AI agents: --register, --unregister ----
+ * Adds this server to the user settings of the agents found on this computer,
+ * or removes it again. Only the entry of this server is touched, and it is
+ * only removed when it points to this very file. */
+
+function agents(home) {
+  const json = (name, dir, file, entry) => ({ name, dir: path.join(home, dir), file: path.join(home, file), kind: 'json', entry });
+  const plain = script => ({ command: 'node', args: [script] });
+  return [
+    json('Claude Code', '.claude', '.claude.json', script => ({ type: 'stdio', command: 'node', args: [script], env: {} })),
+    json('Cursor', '.cursor', path.join('.cursor', 'mcp.json'), plain),
+    json('Gemini CLI', '.gemini', path.join('.gemini', 'settings.json'), plain),
+    { name: 'Codex', dir: path.join(home, '.codex'), file: path.join(home, '.codex', 'config.toml'), kind: 'toml' },
+  ];
+}
+
+const samePath = (a, b) => typeof a === 'string' && path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+
+/** New text of a JSON settings file, or null when nothing changes. */
+function editJson(text, agent, script, add) {
+  const body = text.replace(/^\uFEFF/, '');
+  const root = body.trim() ? JSON.parse(body) : {};
+  if (!root || typeof root !== 'object' || Array.isArray(root)) throw new Error('unexpected content');
+  const servers = root.mcpServers;
+  if (servers !== undefined && (!servers || typeof servers !== 'object' || Array.isArray(servers))) throw new Error('unexpected "mcpServers"');
+  const old = servers && servers[SERVER_NAME];
+  if (add) {
+    const entry = agent.entry(script);
+    if (old && JSON.stringify(old) === JSON.stringify(entry)) return null;
+    root.mcpServers = { ...servers, [SERVER_NAME]: entry };
+  } else {
+    if (!old || !Array.isArray(old.args) || !old.args.some(a => samePath(a, script))) return null;
+    delete servers[SERVER_NAME];
+  }
+  const indent = (/^\{\r?\n([ \t]+)"/.exec(body) || [])[1] || '  ';
+  const eol = body.includes('\r\n') ? '\r\n' : '\n';
+  let out = JSON.stringify(root, null, indent);
+  if (eol !== '\n') out = out.replace(/\n/g, eol);
+  return (text !== body ? '\uFEFF' : '') + out + (!body.trim() || /\n\s*$/.test(body) ? eol : '');
+}
+
+/** New text of Codex's config.toml, or null when nothing changes. */
+function editToml(text, script, add) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const own = /^\s*\[\s*mcp_servers\s*\.\s*("?)([^"\].]+)\1\s*(\.[^\]]*)?\]/;
+  const kept = [], mine = [];
+  let inside = false;
+  for (const line of lines) {
+    if (/^\s*\[/.test(line)) { const m = own.exec(line); inside = !!m && m[2] === SERVER_NAME; }
+    (inside ? mine : kept).push(line);
+  }
+  const block = ['[mcp_servers.' + SERVER_NAME + ']', 'command = "node"', 'args = [' + JSON.stringify(script) + ']'];
+  if (add) {
+    if (mine.join('\n').trim() === block.join('\n')) return null;
+    while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+    return kept.concat(kept.length ? [''] : [], block, ['']).join(eol);
+  }
+  const escaped = JSON.stringify(script).slice(1, -1).toLowerCase();
+  const found = mine.join('\n').toLowerCase();
+  if (!mine.length || !(found.includes(escaped) || found.includes(script.toLowerCase()))) return null;
+  while (kept.length && !kept[kept.length - 1].trim()) kept.pop();
+  return kept.length ? kept.concat(['']).join(eol) : '';
+}
+
+function register(add, home) {
+  const script = path.resolve(__filename);
+  let failed = false, any = false;
+  for (const agent of agents(home)) {
+    try {
+      const exists = fs.existsSync(agent.file);
+      if (!exists && !fs.existsSync(agent.dir)) { console.log(agent.name + ': not installed'); continue; }
+      any = true;
+      const text = exists ? fs.readFileSync(agent.file, 'utf8') : '';
+      const next = !exists && !add ? null
+        : agent.kind === 'toml' ? editToml(text, script, add) : editJson(text, agent, script, add);
+      if (next === null) { console.log(agent.name + ': ' + (add ? 'already registered' : 'nothing to remove')); continue; }
+      const temp = agent.file + '.' + process.pid + '.tmp';
+      fs.writeFileSync(temp, next, 'utf8');
+      fs.renameSync(temp, agent.file);
+      console.log(agent.name + ': ' + (add ? 'registered' : 'removed') + ' (' + agent.file + ')');
+    } catch (e) {
+      failed = true;
+      console.log(agent.name + ': FAILED, ' + agent.file + ' was not changed: ' + e.message);
+    }
+  }
+  if (!any) console.log('No supported agent was found for this user.');
+  process.exitCode = failed ? 1 : 0;
+}
+
+const argv = process.argv.slice(2);
+if (argv.includes('--register') || argv.includes('--unregister')) {
+  const at = argv.indexOf('--home'); // another user folder, for tests
+  register(argv.includes('--register'), at >= 0 && argv[at + 1] ? argv[at + 1] : os.homedir());
+} else {
+  readline.createInterface({ input: process.stdin }).on('line', line => {
+    if (!line.trim()) return;
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    handle(message);
+  });
+}

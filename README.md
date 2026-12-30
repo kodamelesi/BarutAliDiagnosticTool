@@ -133,6 +133,12 @@ Register (Claude Code, for all projects):
 claude mcp add --scope user barutali-diagnostic-tool -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
 ```
 
+Or let the script add itself to the agents installed for this user (Claude Code, Cursor, Gemini CLI, Codex); `--unregister` removes it again. Only its own entry is touched.
+
+```
+node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js" --register
+```
+
 The panel must be open and the program must run under the debugger. No dependencies; Node.js 18 or newer.
 
 | Tool | What it does |
