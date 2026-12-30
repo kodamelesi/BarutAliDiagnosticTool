@@ -20,7 +20,7 @@ interface
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
-  Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, DockForm, ToolsAPI,
+  Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, Vcl.Menus, DockForm, ToolsAPI,
   BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
   BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
   BarutAliDiag.Json, BarutAliDiag.JsonView;
@@ -137,6 +137,7 @@ type
     edFilter: TEdit;
     chkIssues: TCheckBox;
     cbFreeze: TComboBox;
+    cbSlow: TComboBox;
     pcTabs: TPageControl;
     tsEvents: TTabSheet;
     lvEvents: TListView;
@@ -149,6 +150,9 @@ type
     pnlDetailBar: TPanel;
     chkTree: TCheckBox;
     mmDetail: TMemo;
+    edFind: TEdit;
+    lblFind: TLabel;
+    btnCurl: TButton;
     tsTimeline: TTabSheet;
     sbTimeline: TScrollBar;
     tsSql: TTabSheet;
@@ -174,6 +178,10 @@ type
     procedure lvBackendSelectItem(Sender: TObject; Item: TListItem;
       Selected: Boolean);
     procedure chkTreeClick(Sender: TObject);
+    procedure edFindChange(Sender: TObject);
+    procedure edFindKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure edFindKeyPress(Sender: TObject; var Key: Char);
+    procedure btnCurlClick(Sender: TObject);
     procedure lvBackendCustomDrawItem(Sender: TCustomListView;
       Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure lvSqlSelectItem(Sender: TObject; Item: TListItem;
@@ -191,6 +199,7 @@ type
     procedure FilterChanged(Sender: TObject);
     procedure pcTabsChange(Sender: TObject);
     procedure cbFreezeChange(Sender: TObject);
+    procedure cbSlowChange(Sender: TObject);
     procedure lvEventsSelectItem(Sender: TObject; Item: TListItem;
       Selected: Boolean);
     procedure lvEventsDblClick(Sender: TObject);
@@ -215,6 +224,8 @@ type
     FLegend: TDiagLegend;
     FTimeline: TDiagTimeline;
     FJsonView: TDiagJsonView;   // Backend ayrintisinin agac gorunumu
+    FBackendMenu: TPopupMenu;
+    FCurlFlash: Integer;        // dugmede 'Kopyalandi' yazisinin kalacagi saniye
     FTimelineDirty: Boolean;    // yeni istek var, cizelge gorununce yenilenir
     FTimer: TTimer;
     FThemeNotifierIndex: Integer;
@@ -288,6 +299,18 @@ type
     procedure lvEventsCustomDrawItem(Sender: TCustomListView; Item: TListItem;
       State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure TimerTick(Sender: TObject);
+    procedure ShowChannelNote;
+    procedure LoadSlowLimits;
+    procedure ShowSlowLimit;
+    function SelectedBackend: TBackendEntry;
+    procedure BackendMenuPopup(Sender: TObject);
+    procedure BackendMenuClick(Sender: TObject);
+    procedure FindInDetail(AForward, ACurrent: Boolean);
+    function FindInMemo(AForward, ACurrent, AMove: Boolean; out AIndex: Integer): Integer;
+    procedure ShowFindCount;
+    procedure ShowSelectedBackend;
+    procedure ShowBackendDiff(AOld, ANew: TBackendEntry);
+    function PreviousSame(AEntry: TBackendEntry): TBackendEntry;
     procedure TryAttachCurrentProcess;
     procedure HandlePipeLine(const ALine: string);
     procedure AddBackendEntry(AEntry: TBackendEntry);
@@ -356,7 +379,7 @@ implementation
 {$R *.dfm}
 
 uses
-  System.JSON, System.Win.Registry, System.StrUtils, System.Math, System.UITypes, DeskUtil,
+  System.JSON, System.Win.Registry, Vcl.Clipbrd, System.StrUtils, System.Math, System.UITypes, DeskUtil,
   System.RegularExpressions, System.Generics.Defaults, System.IOUtils, Vcl.Themes, Winapi.ShellAPI, System.DateUtils, BarutAliDiag.Report, BarutAliDiag.Icons,
   BarutAliDiag.PcInfo, BarutAliDiag.Lang;
 
@@ -368,6 +391,7 @@ const
   REPEAT_LIMIT = 5;        // ayni sorgu art arda bu kadar calisirsa uyar
   REPEAT_WINDOW_MS = 1000; // iki calisma arasi en cok
   FREEZE_LIMITS: array[0..2] of Integer = (250, 500, FREEZE_MS); // cbFreeze sirasi
+  SLOW_LIMITS: array[0..5] of Integer = (100, 250, 500, 1000, 2000, 5000); // cbSlow sirasi
   CPU_COLOR = TAlphaColor($FF35C26B);
   MEM_COLOR = TAlphaColor($FF3E9BF0);
 
@@ -411,9 +435,14 @@ begin
   Result := (Error <> '') or (Status >= 400);
 end;
 
+var
+  { Yavas sayilma sinirlari; Backend ve SQL sekmelerindeki kutudan degisir }
+  GSlowRequestMs: Integer = SLOW_REQUEST_MS;
+  GSlowSqlMs: Integer = SLOW_SQL_MS;
+
 function TBackendEntry.IsSlow: Boolean;
 begin
-  Result := DurationMs >= SLOW_REQUEST_MS;
+  Result := DurationMs >= GSlowRequestMs;
 end;
 
 function TBackendEntry.Matches(const AText: string): Boolean;
@@ -432,7 +461,7 @@ end;
 
 function TSqlEntry.IsSlow: Boolean;
 begin
-  Result := DurationMs >= SLOW_SQL_MS;
+  Result := DurationMs >= GSlowSqlMs;
 end;
 
 function TSqlEntry.IsRepeated: Boolean;
@@ -642,6 +671,38 @@ begin
     Result := FREEZE_MS;
 end;
 
+function SavedSlowLimit(const AName: string; ADefault: Integer): Integer;
+var
+  R: TRegistry;
+  i: Integer;
+begin
+  Result := ADefault;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists(AName) then
+      Result := R.ReadInteger(AName);
+  finally
+    R.Free;
+  end;
+  for i := 0 to High(SLOW_LIMITS) do
+    if SLOW_LIMITS[i] = Result then
+      Exit;
+  Result := ADefault;
+end;
+
+procedure SaveSlowLimit(const AName: string; AValue: Integer);
+var
+  R: TRegistry;
+begin
+  R := TRegistry.Create;
+  try
+    if R.OpenKey(SettingsKey, True) then
+      R.WriteInteger(AName, AValue);
+  finally
+    R.Free;
+  end;
+end;
+
 procedure SaveFreezeLimit(AValue: Integer);
 var
   R: TRegistry;
@@ -656,6 +717,18 @@ begin
 end;
 
 { Backend ayrintisi agac olarak mi gosteriliyor }
+procedure AddBackendMenu(AMenu: TPopupMenu; const ACaption: string; ATag: Integer;
+  AOnClick: TNotifyEvent);
+var
+  Item: TMenuItem;
+begin
+  Item := TMenuItem.Create(AMenu);
+  Item.Caption := ACaption;
+  Item.Tag := ATag;
+  Item.OnClick := AOnClick;
+  AMenu.Items.Add(Item);
+end;
+
 function SavedDetailTree: Boolean;
 var
   R: TRegistry;
@@ -856,6 +929,15 @@ begin
   FJsonView.Align := alClient;
   FJsonView.Visible := False;
   FJsonView.EmptyText := Tx('Select a request to see its details');
+  FJsonView.SetMenuCaptions([Tx('Copy row'), Tx('Copy value'), Tx('Copy as JSON'), Tx('Expand all'), Tx('Collapse all')]);
+  FBackendMenu := TPopupMenu.Create(Self);
+  FBackendMenu.OnPopup := BackendMenuPopup;
+  AddBackendMenu(FBackendMenu, Tx('Copy as cURL'), 0, BackendMenuClick);
+  AddBackendMenu(FBackendMenu, Tx('Copy URL'), 1, BackendMenuClick);
+  AddBackendMenu(FBackendMenu, Tx('Copy response'), 2, BackendMenuClick);
+  AddBackendMenu(FBackendMenu, '-', -1, nil);
+  AddBackendMenu(FBackendMenu, Tx('Compare with previous response'), 3, BackendMenuClick);
+  lvBackend.PopupMenu := FBackendMenu;
   chkTree.Checked := SavedDetailTree;
   pnlGraphsResize(nil);
 
@@ -873,6 +955,7 @@ begin
   FHotJobs := TObjectList<THotJob>.Create(True);
   FHeapSort := -1;
   ClearHeap;
+  LoadSlowLimits;
   SetFreezeLimit(SavedFreezeLimit);
   ShowHotLines(0);
   FFreezeTimer := TTimer.Create(Self);
@@ -1059,6 +1142,8 @@ begin
   end;
   if FSampler.Pid = APid then
     Exit; // zaten bagli
+  if FPipeServer <> nil then
+    FPipeServer.Watch(APid); // ajan sampler'dan once baglanabilir
 
   if FSampler.Attach(APid) then
   begin
@@ -1111,6 +1196,8 @@ begin
     lblStatus.Caption := Format(Tx('Ended: %s — graph frozen.'),
       [FSampler.ExeName]);
     FSampler.Detach;
+    if FPipeServer <> nil then
+      FPipeServer.Watch(0);
     FinishMeasure(True);
     FHaveLast := False;
     UpdateMeasureButton;
@@ -1216,6 +1303,8 @@ begin
   // donma siniri yalniz Olaylar'da, oradaki etkisiz kutunun yerinde durur
   chkIssues.Visible := pcTabs.ActivePage <> tsEvents;
   cbFreeze.Visible := pcTabs.ActivePage = tsEvents;
+  cbSlow.Visible := (pcTabs.ActivePage = tsBackend) or (pcTabs.ActivePage = tsSql);
+  ShowSlowLimit;
   if pcTabs.ActivePage = tsSql then
     chkIssues.Caption := Tx('Error / slow / repeated')
   else if pcTabs.ActivePage = tsHeap then
@@ -1287,6 +1376,8 @@ begin
   mmErrors.Clear;
   mmDetail.Clear;
   FJsonView.Clear;
+  btnCurl.Enabled := False;
+  ShowFindCount;
   mmSql.Clear;
 end;
 
@@ -2369,7 +2460,7 @@ begin
         Url := MaskUrl(H.Url);
         Collect(H.Method + ' ' + Url, Url, H.Method, H.DurationMs, H.IsError);
       end;
-      WriteGroups(Tx('Address'), Tx('Method'), SLOW_REQUEST_MS, False);
+      WriteGroups(Tx('Address'), Tx('Method'), GSlowRequestMs, False);
       WriteSlowRequests;
     end;
 
@@ -2385,7 +2476,7 @@ begin
         Collect(Q.Source + '|' + Pattern, Pattern, Q.Source, Q.DurationMs, Q.IsError,
           Q.Rows, Q.RepeatNo);
       end;
-      WriteGroups(Tx('Query'), Tx('Source'), SLOW_SQL_MS, True);
+      WriteGroups(Tx('Query'), Tx('Source'), GSlowSqlMs, True);
       WriteSlowQueries;
     end;
     WriteEvents;
@@ -2581,9 +2672,486 @@ end;
 procedure TBarutAliDiagToolForm.lvBackendSelectItem(Sender: TObject;
   Item: TListItem; Selected: Boolean);
 begin
-  if not Selected or (Item = nil) or (Item.Data = nil) then
+  // Ctrl ile ikinci satir secilince ya da biri birakilinca gorunum degisir
+  if SelectedBackend = nil then
     Exit;
-  ShowBackendDetail(TBackendEntry(Item.Data));
+  ShowSelectedBackend;
+  btnCurl.Enabled := True;
+  // arama kutusundaki metin yeni istekte de gecerli
+  if edFind.Text <> '' then
+    FindInDetail(True, True);
+end;
+
+function TBarutAliDiagToolForm.SelectedBackend: TBackendEntry;
+begin
+  Result := nil;
+  if (lvBackend.Selected <> nil) and (lvBackend.Selected.Data <> nil) then
+    Result := TBackendEntry(lvBackend.Selected.Data);
+end;
+
+procedure TBarutAliDiagToolForm.BackendMenuPopup(Sender: TObject);
+var
+  i: Integer;
+begin
+  for i := 0 to FBackendMenu.Items.Count - 1 do
+    if FBackendMenu.Items[i].Tag = 3 then
+      FBackendMenu.Items[i].Enabled := (SelectedBackend <> nil) and
+        (PreviousSame(SelectedBackend) <> nil)
+    else
+      FBackendMenu.Items[i].Enabled := SelectedBackend <> nil;
+end;
+
+procedure TBarutAliDiagToolForm.BackendMenuClick(Sender: TObject);
+var
+  Entry, Previous: TBackendEntry;
+  This, Other: TListItem;
+begin
+  Entry := SelectedBackend;
+  if Entry = nil then
+    Exit;
+  case TComponent(Sender).Tag of
+    0: btnCurlClick(nil);
+    1: Clipboard.AsText := Entry.Url;
+    2: Clipboard.AsText := PrettyJson(Entry.ResponseBody);
+    3:
+      begin
+        Previous := PreviousSame(Entry);
+        if Previous = nil then
+          Exit;
+        This := lvBackend.FindData(0, Entry, True, False);
+        Other := lvBackend.FindData(0, Previous, True, False);
+        if (This = nil) or (Other = nil) then
+          ShowBackendDiff(Previous, Entry) // oncekini filtre gizlemis
+        else
+        begin
+          // ikisi secili kalir: hangi iki istegin karsilastirildigi gorunur
+          lvBackend.ClearSelection;
+          This.Selected := True;
+          Other.Selected := True;
+        end;
+      end;
+  end;
+end;
+
+{ Ayni adrese giden bir onceki istek; yoksa sorgu parametreleri farkli olan }
+function TBarutAliDiagToolForm.PreviousSame(AEntry: TBackendEntry): TBackendEntry;
+
+  function Path(const AUrl: string): string;
+  begin
+    Result := AUrl.Split(['?'])[0];
+  end;
+
+var
+  i, Start: Integer;
+begin
+  Result := nil;
+  Start := FBackend.IndexOf(AEntry);
+  for i := Start - 1 downto 0 do
+    if SameText(FBackend[i].Method, AEntry.Method) and (FBackend[i].Url = AEntry.Url) then
+      Exit(FBackend[i]);
+  for i := Start - 1 downto 0 do
+    if SameText(FBackend[i].Method, AEntry.Method) and
+       (Path(FBackend[i].Url) = Path(AEntry.Url)) then
+      Exit(FBackend[i]);
+end;
+
+{ Tek satir seciliyse ayrintisini, iki satir seciliyse aralarindaki farki gosterir }
+procedure TBarutAliDiagToolForm.ShowSelectedBackend;
+var
+  First, Second: TListItem;
+begin
+  First := lvBackend.Selected;
+  if lvBackend.SelCount = 2 then
+  begin
+    Second := lvBackend.GetNextItem(First, sdAll, [isSelected]);
+    if (First.Data <> nil) and (Second <> nil) and (Second.Data <> nil) then
+    begin
+      if FBackend.IndexOf(TBackendEntry(First.Data)) < FBackend.IndexOf(TBackendEntry(Second.Data)) then
+        ShowBackendDiff(TBackendEntry(First.Data), TBackendEntry(Second.Data))
+      else
+        ShowBackendDiff(TBackendEntry(Second.Data), TBackendEntry(First.Data));
+      Exit;
+    end;
+  end;
+  if SelectedBackend <> nil then
+    ShowBackendDetail(SelectedBackend);
+end;
+
+{ Iki istegin istek ve yanitlarinda farkli olan yerleri gosterir }
+procedure TBarutAliDiagToolForm.ShowBackendDiff(AOld, ANew: TBackendEntry);
+const
+  MAX_LINES = 200;
+  ARROW = '  →  ';
+var
+  SB: TStringBuilder;  // metin gorunumu
+  Tree: Boolean;
+  Count: Integer;
+
+  function TreeDiff(AParent: TJsonRow; ADiff: TJsonDiff; const AKey: string): TJsonRow;
+  var
+    Child: TJsonDiff;
+  begin
+    case ADiff.Kind of
+      jdNested:
+        begin
+          Result := FJsonView.AddSection(AParent, AKey);
+          for Child in ADiff.Items do
+            TreeDiff(Result, Child, Child.Key);
+        end;
+      jdChanged:
+        if (ADiff.Old.Kind = jkValue) and (ADiff.New.Kind = jkValue) then
+        begin
+          Result := FJsonView.AddText(AParent, AKey, ADiff.Old.Text);
+          Result.Value2 := ADiff.New.Text;
+          Result.Mark := rmChanged;
+        end
+        else
+        begin
+          // turu degismis: iki hali alt alta
+          Result := FJsonView.AddSection(AParent, AKey);
+          Result.Mark := rmChanged;
+          FJsonView.AddJson(Result, Tx('old'), ADiff.Old).Mark := rmRemoved;
+          FJsonView.AddJson(Result, Tx('new'), ADiff.New).Mark := rmAdded;
+        end;
+      jdAdded:
+        begin
+          Result := FJsonView.AddJson(AParent, AKey, ADiff.New);
+          Result.Mark := rmAdded;
+        end;
+    else
+      Result := FJsonView.AddJson(AParent, AKey, ADiff.Old);
+      Result.Mark := rmRemoved;
+    end;
+    Result.IsIndex := ADiff.IsIndex;
+  end;
+
+  procedure TextDiff(ADiff: TJsonDiff; const APath: string);
+  var
+    Child: TJsonDiff;
+    Path: string;
+  begin
+    Path := APath;
+    if ADiff.IsIndex then
+      Path := Path + ADiff.Key
+    else if ADiff.Key <> '' then
+      Path := Path + IfThen(Path <> '', '.') + ADiff.Key;
+    if Path = '' then
+      Path := '$'; // govdenin kendisi
+    case ADiff.Kind of
+      jdNested:
+        for Child in ADiff.Items do
+          TextDiff(Child, Path);
+      jdChanged:
+        SB.Append('~ ').Append(Path).Append(': ').Append(JsonText(ADiff.Old, 200))
+          .Append(ARROW).AppendLine(JsonText(ADiff.New, 200));
+      jdAdded:
+        SB.Append('+ ').Append(Path).Append(': ').AppendLine(JsonText(ADiff.New, 200));
+      jdRemoved:
+        SB.Append('- ').Append(Path).Append(': ').AppendLine(JsonText(ADiff.Old, 200));
+    end;
+  end;
+
+  { AText'in AOther'da olmayan satirlari }
+  procedure TextLines(ARow: TJsonRow; const AText, AOther: string; AMark: TJsonRowMark;
+    const ASign: string);
+  var
+    Seen: TDictionary<string, Boolean>;
+    Line: string;
+    N: Integer;
+  begin
+    Seen := TDictionary<string, Boolean>.Create;
+    try
+      for Line in PrettyJson(AOther).Replace(#13, '').Split([#10]) do
+        Seen.AddOrSetValue(Line.Trim, True);
+      N := 0;
+      for Line in PrettyJson(AText).Replace(#13, '').Split([#10]) do
+        if (Line.Trim <> '') and not Seen.ContainsKey(Line.Trim) then
+        begin
+          Inc(N);
+          if N > MAX_LINES then
+            Break;
+          Inc(Count);
+          if Tree then
+            FJsonView.AddText(ARow, '', Line.TrimRight).Mark := AMark
+          else
+            SB.Append(ASign).Append(' ').AppendLine(Line.TrimRight);
+        end;
+    finally
+      Seen.Free;
+    end;
+  end;
+
+  procedure Compare(const ATitle, AOldText, ANewText: string);
+  var
+    OldRoot, NewRoot: TJsonNode;
+    Diff: TJsonDiff;
+    OldCut, NewCut: Boolean;
+    Row: TJsonRow;
+  begin
+    if AOldText.Trim = ANewText.Trim then
+      Exit;
+    NewRoot := nil;
+    OldRoot := ParseJsonTree(AOldText, OldCut);
+    try
+      NewRoot := ParseJsonTree(ANewText, NewCut);
+      Row := nil;
+      if (OldRoot <> nil) and (NewRoot <> nil) then
+      begin
+        Diff := DiffJson(OldRoot, NewRoot);
+        if Diff = nil then
+          Exit; // yalniz bicimi farkli
+        try
+          Inc(Count, Diff.Count);
+          if Tree then
+            Row := TreeDiff(nil, Diff, ATitle)
+          else
+          begin
+            SB.AppendLine.Append('--- ').Append(ATitle).AppendLine(' ---');
+            TextDiff(Diff, '');
+          end;
+        finally
+          Diff.Free;
+        end;
+      end
+      else
+      begin
+        // JSON degil: yalniz bir tarafta olan satirlar
+        if Tree then
+          Row := FJsonView.AddSection(nil, ATitle)
+        else
+          SB.AppendLine.Append('--- ').Append(ATitle).AppendLine(' ---');
+        TextLines(Row, AOldText, ANewText, rmRemoved, '-');
+        TextLines(Row, ANewText, AOldText, rmAdded, '+');
+      end;
+      if OldCut or NewCut then
+        if not Tree then
+          SB.AppendLine(Tx('... (truncated)'))
+        else if Row.Kind = rkSection then
+          FJsonView.AddNote(Row, Tx('... (truncated)'));
+    finally
+      OldRoot.Free;
+      NewRoot.Free;
+    end;
+  end;
+
+  function PartTitle(const APart: TRequestPart): string;
+  begin
+    Result := Tx('Request') + ' · ' + IfThen(APart.Title <> '', APart.Title, Tx('Body'));
+    if APart.Name <> '' then
+      Result := Result + ' ' + APart.Name;
+  end;
+
+var
+  OldParts, NewParts: TArray<TRequestPart>;
+  Part, Other: TRequestPart;
+  Row: TJsonRow;
+  Status, Duration, Text, Head: string;
+  Found: Boolean;
+begin
+  Tree := chkTree.Checked;
+  Count := 0;
+  Status := IntToStr(ANew.Status);
+  if AOld.Status <> ANew.Status then
+    Status := IntToStr(AOld.Status) + ARROW.Trim.PadLeft(2).PadRight(3) + Status;
+  Duration := Format('%d ms%s%d ms', [AOld.DurationMs, ARROW, ANew.DurationMs]);
+  SB := TStringBuilder.Create;
+  FJsonView.BeginUpdate;
+  try
+    FJsonView.Clear;
+    if AOld.Url <> ANew.Url then
+    begin
+      Inc(Count);
+      if Tree then
+      begin
+        Row := FJsonView.AddText(nil, Tx('Address'), AOld.Url);
+        Row.Value2 := ANew.Url;
+        Row.Mark := rmChanged;
+      end
+      else
+        SB.AppendLine.Append('~ ').Append(Tx('Address')).Append(': ').Append(AOld.Url)
+          .Append(ARROW).AppendLine(ANew.Url);
+    end;
+    OldParts := SplitRequest(AOld.RequestBody);
+    NewParts := SplitRequest(ANew.RequestBody);
+    for Part in NewParts do
+    begin
+      Text := '';
+      for Other in OldParts do
+        if (Other.Kind = Part.Kind) and (Other.Name = Part.Name) then
+          Text := Other.Text;
+      Compare(PartTitle(Part), Text, Part.Text);
+    end;
+    for Other in OldParts do
+    begin
+      Found := False;
+      for Part in NewParts do
+        Found := Found or ((Other.Kind = Part.Kind) and (Other.Name = Part.Name));
+      if not Found then
+        Compare(PartTitle(Other), Other.Text, '');
+    end;
+    Compare(Tx('Response'), AOld.ResponseBody, ANew.ResponseBody);
+
+    if Tree then
+    begin
+      if Count = 0 then
+        FJsonView.AddNote(nil, Tx('Request and response are identical'));
+      FJsonView.SetHeader(ANew.Method, ANew.Url, ANew.Status, Status,
+        [AOld.TimeStr + '  ↔  ' + ANew.TimeStr, Duration, Format(Tx('%d differences'), [Count])],
+        ANew.Error);
+    end
+    else
+    begin
+      Head := ANew.Method + ' ' + ANew.Url + sLineBreak +
+        'Status: ' + Status + Tx('   Duration: ') + Duration + sLineBreak +
+        Tx('Compared: ') + AOld.TimeStr + '  ↔  ' + ANew.TimeStr + '   ' +
+        Format(Tx('%d differences'), [Count]) + sLineBreak;
+      if Count = 0 then
+        Head := Head + sLineBreak + Tx('Request and response are identical');
+      mmDetail.Text := Head + SB.ToString;
+    end;
+  finally
+    FJsonView.EndUpdate;
+    SB.Free;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.btnCurlClick(Sender: TObject);
+var
+  Entry: TBackendEntry;
+begin
+  Entry := SelectedBackend;
+  if Entry = nil then
+    Exit;
+  Clipboard.AsText := CurlCommand(Entry.Method, Entry.Url, Entry.RequestBody);
+  btnCurl.Caption := Tx('Copied');
+  FCurlFlash := 2;
+end;
+
+{ Metin gorunumunde arar. AMove: bulunani secer. Sonuc eslesme sayisi; AIndex
+  secili olanin sirasi, secili metin eslesme degilse 0. }
+function TBarutAliDiagToolForm.FindInMemo(AForward, ACurrent, AMove: Boolean;
+  out AIndex: Integer): Integer;
+var
+  Txt, Find: string;
+  Hits: TArray<Integer>;
+  P, i, Sel, Pick: Integer;
+begin
+  AIndex := 0;
+  Result := 0;
+  Find := AnsiUpperCase(edFind.Text);
+  if Find = '' then
+    Exit;
+  Txt := AnsiUpperCase(mmDetail.Text);
+  Hits := nil;
+  P := Pos(Find, Txt);
+  while P > 0 do
+  begin
+    Hits := Hits + [P - 1];
+    P := Pos(Find, Txt, P + Length(Find));
+  end;
+  Result := Length(Hits);
+  if Result = 0 then
+    Exit;
+  Sel := mmDetail.SelStart;
+  if AMove then
+  begin
+    Pick := -1;
+    if AForward then
+    begin
+      for i := 0 to High(Hits) do
+        if (Hits[i] > Sel) or (ACurrent and (Hits[i] = Sel)) or
+           ((Hits[i] = Sel) and (mmDetail.SelLength = 0)) then
+        begin
+          Pick := i;
+          Break;
+        end;
+      if Pick < 0 then
+        Pick := 0;
+    end
+    else
+    begin
+      for i := High(Hits) downto 0 do
+        if Hits[i] < Sel then
+        begin
+          Pick := i;
+          Break;
+        end;
+      if Pick < 0 then
+        Pick := High(Hits);
+    end;
+    mmDetail.SelStart := Hits[Pick];
+    mmDetail.SelLength := Length(Find);
+    mmDetail.Perform(EM_SCROLLCARET, 0, 0);
+    AIndex := Pick + 1;
+  end
+  else if mmDetail.SelLength = Length(Find) then
+    for i := 0 to High(Hits) do
+      if Hits[i] = Sel then
+        AIndex := i + 1;
+end;
+
+procedure TBarutAliDiagToolForm.FindInDetail(AForward, ACurrent: Boolean);
+var
+  Index: Integer;
+begin
+  if chkTree.Checked then
+  begin
+    FJsonView.SearchText := Trim(edFind.Text);
+    if FJsonView.SearchText <> '' then
+      FJsonView.FindNext(AForward, ACurrent);
+  end
+  else
+  begin
+    mmDetail.HideSelection := False;
+    FindInMemo(AForward, ACurrent, True, Index);
+  end;
+  ShowFindCount;
+end;
+
+procedure TBarutAliDiagToolForm.ShowFindCount;
+var
+  Count, Index: Integer;
+begin
+  if Trim(edFind.Text) = '' then
+  begin
+    lblFind.Caption := '';
+    Exit;
+  end;
+  if chkTree.Checked then
+  begin
+    Count := FJsonView.MatchCount;
+    Index := FJsonView.MatchIndex;
+  end
+  else
+    Count := FindInMemo(True, True, False, Index);
+  lblFind.Caption := Format('%d / %d', [Index, Count]);
+end;
+
+procedure TBarutAliDiagToolForm.edFindChange(Sender: TObject);
+begin
+  if not chkTree.Checked then
+    mmDetail.SelLength := 0;
+  FindInDetail(True, True);
+end;
+
+procedure TBarutAliDiagToolForm.edFindKeyDown(Sender: TObject; var Key: Word;
+  Shift: TShiftState);
+begin
+  case Key of
+    VK_RETURN, VK_F3:
+      FindInDetail(not (ssShift in Shift), False);
+    VK_ESCAPE:
+      edFind.Clear;
+  else
+    Exit;
+  end;
+  Key := 0;
+end;
+
+procedure TBarutAliDiagToolForm.edFindKeyPress(Sender: TObject; var Key: Char);
+begin
+  if CharInSet(Key, [#13, #27]) then
+    Key := #0; // uyari sesi cikmasin
 end;
 
 { Istegi, onay kutusuna gore metin ya da agac olarak gosterir }
@@ -2696,8 +3264,11 @@ begin
   SaveDetailTree(chkTree.Checked);
   mmDetail.Clear;
   FJsonView.Clear;
-  if (lvBackend.Selected <> nil) and (lvBackend.Selected.Data <> nil) then
-    ShowBackendDetail(TBackendEntry(lvBackend.Selected.Data));
+  ShowSelectedBackend;
+  if edFind.Text <> '' then
+    FindInDetail(True, True)
+  else
+    FJsonView.SearchText := '';
 end;
 
 { Hatali satiri kirmizi, uyari satirini turuncu yazar }
@@ -3112,6 +3683,54 @@ begin
   SaveFreezeLimit(FFreezeLimit);
 end;
 
+procedure TBarutAliDiagToolForm.LoadSlowLimits;
+var
+  Limit: Integer;
+begin
+  cbSlow.Items.Clear;
+  for Limit in SLOW_LIMITS do
+    if Limit < 1000 then
+      cbSlow.Items.Add(Format(Tx('Slow: %d ms'), [Limit]))
+    else
+      cbSlow.Items.Add(Format(Tx('Slow: %d s'), [Limit div 1000]));
+  GSlowRequestMs := SavedSlowLimit('SlowRequestMs', SLOW_REQUEST_MS);
+  GSlowSqlMs := SavedSlowLimit('SlowSqlMs', SLOW_SQL_MS);
+end;
+
+{ Kutu, acik sekmenin sinirini gosterir: Backend'de istek, SQL'de sorgu }
+procedure TBarutAliDiagToolForm.ShowSlowLimit;
+var
+  Limit, i: Integer;
+begin
+  if pcTabs.ActivePage = tsSql then
+    Limit := GSlowSqlMs
+  else
+    Limit := GSlowRequestMs;
+  for i := 0 to High(SLOW_LIMITS) do
+    if SLOW_LIMITS[i] = Limit then
+      cbSlow.ItemIndex := i;
+end;
+
+procedure TBarutAliDiagToolForm.cbSlowChange(Sender: TObject);
+begin
+  if cbSlow.ItemIndex < 0 then
+    Exit;
+  if pcTabs.ActivePage = tsSql then
+  begin
+    GSlowSqlMs := SLOW_LIMITS[cbSlow.ItemIndex];
+    SaveSlowLimit('SlowSqlMs', GSlowSqlMs);
+  end
+  else
+  begin
+    GSlowRequestMs := SLOW_LIMITS[cbSlow.ItemIndex];
+    SaveSlowLimit('SlowRequestMs', GSlowRequestMs);
+  end;
+  // listedeki renkler, "yalniz yavas" filtresi ve cizelge yeni sinira gore
+  UpdateLegendHint;
+  RebuildLists;
+  RefreshTimeline;
+end;
+
 procedure TBarutAliDiagToolForm.UpdateLegendHint;
 begin
   FLegend.Hint := Format(
@@ -3121,7 +3740,7 @@ begin
     Tx('Orange line: start of a measurement, dashed: its end (measurement number on top)'#13#10) +
     Tx('Red GDI/USER count: close to the Windows limit of 10000'#13#10) +
     Tx('In the lists an orange row is slow, repeated or a freeze; a red row is an error'),
-    [SLOW_REQUEST_MS, SLOW_SQL_MS, REPEAT_LIMIT, FFreezeLimit]);
+    [GSlowRequestMs, GSlowSqlMs, REPEAT_LIMIT, FFreezeLimit]);
 end;
 
 { ---- Donma satirlari ---- }
@@ -3376,8 +3995,36 @@ begin
   end;
 end;
 
+{ Ortak pipe baska bir IDE'deyse durum satirinin sonuna not ekler }
+procedure TBarutAliDiagToolForm.ShowChannelNote;
+var
+  Note, S: string;
+begin
+  Note := Tx(' · data channel is in another IDE');
+  S := lblStatus.Caption;
+  if S.EndsWith(Note) then
+    S := S.Substring(0, S.Length - Note.Length);
+  if (FPipeServer <> nil) and FPipeServer.SharedElsewhere then
+  begin
+    S := S + Note;
+    lblStatus.Hint := Tx('Another Delphi window owns the shared data channel. Records of the program this window debugs still arrive here if it was built with the current agent; older agents and programs that are not debugged go to the other window.');
+  end
+  else
+    lblStatus.Hint := '';
+  lblStatus.ShowHint := lblStatus.Hint <> '';
+  if S <> lblStatus.Caption then
+    lblStatus.Caption := S;
+end;
+
 procedure TBarutAliDiagToolForm.TimerTick(Sender: TObject);
 begin
+  ShowChannelNote;
+  if FCurlFlash > 0 then
+  begin
+    Dec(FCurlFlash);
+    if FCurlFlash = 0 then
+      btnCurl.Caption := 'cURL';
+  end;
   if FTimelineDirty and not FPaused and (pcTabs.ActivePage = tsTimeline) then
     RefreshTimeline;
   RepairDrawing;

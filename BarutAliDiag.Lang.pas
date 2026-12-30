@@ -304,8 +304,44 @@ begin
   Add('Request', 'İstek');
   Add('Response', 'Yanıt');
   Add('Tree view', 'Ağaç görünümü');
+  Add(' · data channel is in another IDE',
+    ' · veri kanalı başka IDE''de');
+  Add('Another Delphi window owns the shared data channel. Records of the program this window debugs still arrive here if it was built with the current agent; older agents and programs that are not debugged go to the other window.',
+    'Ortak veri kanalı başka bir Delphi penceresinde. Bu pencerenin debug ettiği program güncel ajanla derlendiyse kayıtları yine buraya gelir; eski ajanlar ve debug edilmeyen programlar öteki pencereye gider.');
   Add('Select a request to see its details', 'Ayrıntısı için bir istek seçin');
-  Add('Shows the request and response as collapsible nodes; Ctrl+C copies the selected row', 'İstek ve yanıtı açılıp kapanan düğümlerle gösterir; Ctrl+C seçili satırı kopyalar');
+  Add('Find in details',
+    'Ayrıntıda ara');
+  Add('Searches the request and response; Enter: next, Shift+Enter: previous, Esc: clear',
+    'İstek ve yanıtta arar; Enter: sonraki, Shift+Enter: önceki, Esc: temizle');
+  Add('Copies the selected request as a cURL command (bash). Hidden values stay as ***',
+    'Seçili isteği cURL komutu olarak kopyalar (bash). Gizli değerler *** olarak kalır');
+  Add('Copied',
+    'Kopyalandı');
+  Add('Copy as cURL',
+    'cURL olarak kopyala');
+  Add('Copy URL',
+    'Adresi kopyala');
+  Add('Copy response',
+    'Yanıtı kopyala');
+  Add('Compare with previous response', 'Önceki yanıtla karşılaştır');
+  Add('Request and response are identical', 'İstek ve yanıt aynı');
+  Add('%d differences', '%d fark');
+  Add('old', 'eski');
+  Add('new', 'yeni');
+  Add('Compared: ', 'Karşılaştırılan: ');
+  Add('Address', 'Adres');
+  Add('Copy row',
+    'Satırı kopyala');
+  Add('Copy value',
+    'Değeri kopyala');
+  Add('Copy as JSON',
+    'JSON olarak kopyala');
+  Add('Expand all',
+    'Tümünü aç');
+  Add('Collapse all',
+    'Tümünü kapat');
+  Add('Shows the request and response as collapsible nodes; right-click a row to copy it or its JSON',
+    'İstek ve yanıtı açılıp kapanan düğümlerle gösterir; kopyalamak için satıra sağ tıklayın');
   Add('... (truncated)', '... (kırpıldı)');
   Add('first %s (truncated)', 'ilk %s (kırpıldı)');
   Add('at least %d entries', 'en az %d kayıt');
@@ -382,6 +418,9 @@ begin
   Add('Writes the panel data to an HTML file', 'Paneldeki kayıtları HTML dosyasına yazar');
   Add('Search the list', 'Listede ara');
   Add('A freeze is counted when the program does not respond for longer than this', 'Program bu süreden uzun yanıt vermezse donma sayılır');
+  Add('Slow: %d ms', 'Yavaş: %d ms');
+  Add('Slow: %d s', 'Yavaş: %d sn');
+  Add('Requests or queries that take this long or longer count as slow; the marks in the lists, graphs and report follow it', 'Bu süre ve üstü yavaş sayılır; liste, grafik ve rapordaki işaretler buna göre konur');
   Add('Freeze: 1 s', 'Donma: 1 sn');
   Add('Freeze: 250 ms', 'Donma: 250 ms');
   Add('Freeze: 500 ms', 'Donma: 500 ms');

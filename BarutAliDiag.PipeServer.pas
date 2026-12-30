@@ -3,7 +3,9 @@
 { Named pipe sunucusu: DiagAgent'lardan gelen JSON satirlarini dinler ve ana
   thread'e iletir. Ayni anda birden cok istemci baglanabilir (uygulama + yerel API).
   Pipe adi: \\.\pipe\BarutAliDiagTool, panel acikken var olur. Iki IDE aciksa pipe'in
-  sahibi paneli once acandir; o kapaninca digeri devralir. }
+  sahibi paneli once acandir; o kapaninca digeri devralir. Izlenen surec icin
+  ayrica <ad>-<PID> acilir (Watch): guncel ajan once onu dener, boylece iki IDE
+  acikken her programin kayitlari kendisini debug eden IDE'ye gelir. }
 
 interface
 
@@ -16,12 +18,20 @@ const
 type
   TDiagPipeServer = class
   private
-    FThread: TThread;
+    FThread: TThread;     // ortak ad
+    FOwnThread: TThread;  // izlenen surece ozel ad
+    FOwnPid: Cardinal;
+    FOnLine: TProc<string>;
   public
     { AOnLine ana thread'de (TThread.Queue ile) cagirilir; Destroy'dan sonra
       cagrilmaz. }
     constructor Create(const AOnLine: TProc<string>);
     destructor Destroy; override;
+    { Izlenen surecin ajani icin ayri bir pipe acar: <ad>-<PID>. Iki IDE acikken
+      her programin kayitlari kendisini debug eden IDE'ye gelir. 0: kapat. }
+    procedure Watch(APid: Cardinal);
+    { Ortak ad baska bir IDE'de mi }
+    function SharedElsewhere: Boolean;
   end;
 
 implementation
@@ -52,14 +62,76 @@ type
   private
     FOnLine: TProc<string>;
     FClients: TObjectList<TPipeClientThread>;
+    FName: string;
+    FBlocked: Boolean; // ad baska bir IDE'de
     function NewPipe(AFirst: Boolean): THandle;
     procedure DropFinished;
   protected
     procedure Execute; override;
   public
-    constructor Create(const AOnLine: TProc<string>);
+    constructor Create(const AName: string; const AOnLine: TProc<string>);
     destructor Destroy; override;
+    property Blocked: Boolean read FBlocked;
   end;
+
+function ConvertStringSecurityDescriptorToSecurityDescriptorW(AText: PWideChar;
+  ARevision: DWORD; var ADescriptor: Pointer; ASize: PULONG): BOOL; stdcall;
+  external advapi32;
+function ConvertSidToStringSidW(ASid: PSID; var AText: PWideChar): BOOL; stdcall;
+  external advapi32;
+
+var
+  GSecurity: TSecurityAttributes;
+  GSecurityReady: Boolean;
+
+{ Pipe'in izinleri: SYSTEM, yoneticiler ve oturumu acan kullanici. Varsayilan
+  izinlerde, IDE yonetici olarak calisirken ayni kullanicinin yetkisiz surecleri
+  (IDE disindan baslatilan program, yerel API) pipe'a yazamaz. Alinamazsa nil:
+  varsayilan izinler. }
+function PipeSecurity: PSecurityAttributes;
+type
+  PTokenUser = ^TTokenUser;
+  TTokenUser = record
+    User: TSidAndAttributes;
+  end;
+var
+  Token: THandle;
+  Buf: TBytes;
+  Len: DWORD;
+  SidText: PWideChar;
+  Sddl: string;
+  Descriptor: Pointer;
+begin
+  Result := nil;
+  if not GSecurityReady then
+  begin
+    GSecurityReady := True;
+    if OpenProcessToken(GetCurrentProcess, TOKEN_QUERY, Token) then
+      try
+        Len := 0;
+        GetTokenInformation(Token, TokenUser, nil, 0, Len);
+        SetLength(Buf, Len);
+        if (Len > 0) and GetTokenInformation(Token, TokenUser, @Buf[0], Len, Len) and
+           ConvertSidToStringSidW(PTokenUser(@Buf[0]).User.Sid, SidText) then
+        begin
+          Sddl := 'D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;' + SidText + ')';
+          LocalFree(HLOCAL(SidText));
+          Descriptor := nil;
+          if ConvertStringSecurityDescriptorToSecurityDescriptorW(PWideChar(Sddl), 1,
+            Descriptor, nil) then
+          begin
+            GSecurity.nLength := SizeOf(GSecurity);
+            GSecurity.lpSecurityDescriptor := Descriptor; // surec boyunca kalir
+            GSecurity.bInheritHandle := False;
+          end;
+        end;
+      finally
+        CloseHandle(Token);
+      end;
+  end;
+  if GSecurity.lpSecurityDescriptor <> nil then
+    Result := @GSecurity;
+end;
 
 { Thread'i durdurur. Iptal, thread tam okumaya girerken kacabilecegi icin
   bitene kadar yinelenir. }
@@ -139,8 +211,10 @@ end;
 
 { TPipeListenerThread }
 
-constructor TPipeListenerThread.Create(const AOnLine: TProc<string>);
+constructor TPipeListenerThread.Create(const AName: string;
+  const AOnLine: TProc<string>);
 begin
+  FName := AName;
   FOnLine := AOnLine;
   FClients := TObjectList<TPipeClientThread>.Create(True);
   inherited Create(False);
@@ -160,9 +234,10 @@ begin
   Mode := PIPE_ACCESS_DUPLEX;
   if AFirst then
     Mode := Mode or FILE_FLAG_FIRST_PIPE_INSTANCE;
-  Result := CreateNamedPipe(DIAG_PIPE_NAME, Mode,
+  Result := CreateNamedPipe(PChar(FName), Mode,
     PIPE_TYPE_BYTE or PIPE_READMODE_BYTE or PIPE_WAIT or
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nil);
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0,
+    PipeSecurity);
 end;
 
 procedure TPipeListenerThread.DropFinished;
@@ -184,6 +259,7 @@ begin
   begin
     if Pipe = INVALID_HANDLE_VALUE then
       Pipe := NewPipe(True);
+    FBlocked := Pipe = INVALID_HANDLE_VALUE;
     if Pipe = INVALID_HANDLE_VALUE then
     begin
       // ad baska bir IDE'de; o kapaninca devral
@@ -217,11 +293,39 @@ end;
 constructor TDiagPipeServer.Create(const AOnLine: TProc<string>);
 begin
   inherited Create;
-  FThread := TPipeListenerThread.Create(AOnLine);
+  FOnLine := AOnLine;
+  FThread := TPipeListenerThread.Create(DIAG_PIPE_NAME, AOnLine);
+end;
+
+procedure TDiagPipeServer.Watch(APid: Cardinal);
+begin
+  if APid = FOwnPid then
+    Exit;
+  if FOwnThread <> nil then
+  begin
+    StopThread(FOwnThread);
+    TThread.RemoveQueuedEvents(FOwnThread);
+    FreeAndNil(FOwnThread);
+  end;
+  FOwnPid := APid;
+  if APid <> 0 then
+    FOwnThread := TPipeListenerThread.Create(Format('%s-%d', [DIAG_PIPE_NAME, APid]),
+      FOnLine);
+end;
+
+function TDiagPipeServer.SharedElsewhere: Boolean;
+begin
+  Result := (FThread <> nil) and TPipeListenerThread(FThread).Blocked;
 end;
 
 destructor TDiagPipeServer.Destroy;
 begin
+  if FOwnThread <> nil then
+  begin
+    StopThread(FOwnThread);
+    TThread.RemoveQueuedEvents(FOwnThread);
+    FOwnThread.Free;
+  end;
   if FThread <> nil then
   begin
     StopThread(FThread);

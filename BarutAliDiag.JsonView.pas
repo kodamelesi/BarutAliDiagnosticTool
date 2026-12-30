@@ -8,12 +8,15 @@ interface
 
 uses
   System.Types, System.UITypes, System.Classes, System.Generics.Collections,
-  System.Skia, Winapi.Windows, Winapi.Messages, Vcl.Controls, BarutAliDiag.Graph,
+  System.Skia, Winapi.Windows, Winapi.Messages, Vcl.Controls, Vcl.Menus, BarutAliDiag.Graph,
   BarutAliDiag.Json;
 
 type
   TJsonRowKind = (rkSection, rkObject, rkArray, rkString, rkNumber, rkBool,
     rkNull, rkText, rkNote);
+
+  { Karsilastirmada satirin durumu }
+  TJsonRowMark = (rmNone, rmChanged, rmAdded, rmRemoved);
 
   TJsonRow = class
   public
@@ -22,6 +25,10 @@ type
     Kind: TJsonRowKind;
     Key: string;
     Value: string;      // deger; nesnede, kapaliyken gosterilen ilk alanlar
+    Raw: string;        // JSON degerinin kaynak metindeki hali
+    Match: Boolean;     // aranan metin bu satirda
+    Mark: TJsonRowMark;
+    Value2: string;     // rmChanged: yeni deger; Value eskisidir
     Count: Integer;     // nesne ve dizide eleman sayisi
     IsIndex: Boolean;   // Key bir dizi sirasi: [0]
     Expanded: Boolean;
@@ -35,6 +42,10 @@ type
   strict private
     FRoots: TObjectList<TJsonRow>;
     FRows: TList<TJsonRow>;   // gorunen satirlar, yukaridan asagi
+    FAll: TList<TJsonRow>;    // kapali olanlarla birlikte butun satirlar
+    FSearch: string;
+    FMatchCount: Integer;
+    FMenu: TPopupMenu;
     FMono: ISkTypeface;
     FHasHeader: Boolean;
     FMethod, FUrl, FStatusText, FError: string;
@@ -59,6 +70,11 @@ type
     function RowText(ARow: TJsonRow): string;
     procedure Select(AIndex: Integer);
     procedure Toggle(ARow: TJsonRow);
+    procedure Reveal(ARow: TJsonRow);
+    procedure SetSearch(const AValue: string);
+    function RowJson(ARow: TJsonRow; ADepth: Integer): string;
+    function IsJsonRow(ARow: TJsonRow): Boolean;
+    procedure MenuClick(Sender: TObject);
     procedure DrawHeader(const C: ISkCanvas; const ADest: TRectF);
     procedure DrawRow(const C: ISkCanvas; ARow: TJsonRow; AIndex: Integer; const R: TRectF);
     procedure CMMouseLeave(var AMessage: TMessage); message CM_MOUSELEAVE;
@@ -88,6 +104,23 @@ type
       AIsIndex: Boolean = False): TJsonRow;
     function AddText(AParent: TJsonRow; const AKey, AValue: string): TJsonRow;
     function AddNote(AParent: TJsonRow; const AText: string): TJsonRow;
+    { Sag tik menusunun yazilari: satir, deger, JSON, tumunu ac, tumunu kapat }
+    procedure SetMenuCaptions(const ACaptions: array of string);
+    procedure CopyRow;
+    procedure CopyValue;
+    { Secili dugumu alt dugumleriyle JSON olarak kopyalar; JSON olmayan
+      bolumde satirlari metin olarak verir }
+    procedure CopyJson;
+    procedure ExpandAll;
+    procedure CollapseAll;
+    { Sonraki ya da onceki eslesmeyi secer; kapali dugumun icindeyse acar.
+      ACurrent: secili satir eslesiyorsa onda kalir. }
+    function FindNext(AForward: Boolean; ACurrent: Boolean = False): Boolean;
+    { Secili satirin eslesmeler icindeki sirasi; eslesme degilse 0 }
+    function MatchIndex: Integer;
+    property MatchCount: Integer read FMatchCount;
+    { Bos degilse gecen satirlar isaretlenir; buyuk kucuk harf ayirmaz }
+    property SearchText: string read FSearch write SetSearch;
     { Hic kayit yokken ortada yazan metin }
     property EmptyText: string read FEmptyText write FEmptyText;
   end;
@@ -105,6 +138,7 @@ const
   ERROR_H = 18;
   BAR_W = 10;        // kaydirma cubugunun yeri
   PREVIEW_LEN = 160;
+  ARROW = '  →  ';
   ACCENT = TAlphaColor($FF3E9BF0);
   // raporla ayni renkler; acik ve koyu temada okunur
   STRING_COLOR = TAlphaColor($FF2FA860);
@@ -141,6 +175,9 @@ begin
   inherited Create(AOwner);
   FRoots := TObjectList<TJsonRow>.Create;
   FRows := TList<TJsonRow>.Create;
+  FAll := TList<TJsonRow>.Create;
+  FMenu := TPopupMenu.Create(Self);
+  SetMenuCaptions(['Copy row', 'Copy value', 'Copy as JSON', 'Expand all', 'Collapse all']);
   FMono := TSkTypeface.MakeFromName('Consolas', TSkFontStyle.Normal);
   FHover := -1;
   TabStop := True;
@@ -149,6 +186,7 @@ end;
 destructor TDiagJsonView.Destroy;
 begin
   FRows.Free;
+  FAll.Free;
   FRoots.Free;
   inherited;
 end;
@@ -257,6 +295,7 @@ begin
         Result := NewRow(AParent, rkNumber, AKey);
       Result.Value := AJson.Text;
     end;
+    Result.Raw := AJson.Raw;
     Result.IsIndex := AIsIndex;
     Result.Count := AJson.Items.Count;
     for i := 0 to AJson.Items.Count - 1 do
@@ -279,25 +318,253 @@ end;
 
 procedure TDiagJsonView.Rebuild;
 
-  procedure Add(ARow: TJsonRow);
+  procedure Add(ARow: TJsonRow; AVisible: Boolean);
   var
     Child: TJsonRow;
   begin
-    FRows.Add(ARow);
-    if ARow.Expanded then
-      for Child in ARow.Items do
-        Add(Child);
+    FAll.Add(ARow);
+    ARow.Match := (FSearch <> '') and
+      ((not ARow.IsIndex and ContainsText(ARow.Key, FSearch)) or
+       (not (ARow.Kind in [rkObject, rkArray]) and
+        (ContainsText(ARow.Value, FSearch) or ContainsText(ARow.Value2, FSearch))));
+    if ARow.Match then
+      Inc(FMatchCount);
+    if AVisible then
+      FRows.Add(ARow);
+    for Child in ARow.Items do
+      Add(Child, AVisible and ARow.Expanded);
   end;
 
 var
   Row: TJsonRow;
 begin
   FRows.Clear;
+  FAll.Clear;
+  FMatchCount := 0;
   for Row in FRoots do
-    Add(Row);
+    Add(Row, True);
   FHover := -1;
   FScroll := EnsureRange(FScroll, 0, MaxScroll);
   Redraw;
+end;
+
+procedure TDiagJsonView.SetSearch(const AValue: string);
+begin
+  if AValue = FSearch then
+    Exit;
+  FSearch := AValue;
+  Rebuild;
+end;
+
+{ Ust dugumlerini acar, satiri secer }
+procedure TDiagJsonView.Reveal(ARow: TJsonRow);
+var
+  Row: TJsonRow;
+begin
+  Row := ARow.Parent;
+  while Row <> nil do
+  begin
+    Row.Expanded := True;
+    Row := Row.Parent;
+  end;
+  Rebuild;
+  Select(FRows.IndexOf(ARow));
+end;
+
+function TDiagJsonView.FindNext(AForward, ACurrent: Boolean): Boolean;
+var
+  Start, i, k, N: Integer;
+begin
+  Result := False;
+  N := FAll.Count;
+  if FMatchCount = 0 then
+    Exit;
+  Start := FAll.IndexOf(FSelected);
+  if (Start < 0) and not AForward then
+    Start := 0;
+  for k := 1 - Ord(ACurrent and (Start >= 0)) to N do
+  begin
+    if AForward then
+      i := (Start + k) mod N
+    else
+      i := ((Start - k) mod N + N) mod N;
+    if FAll[i].Match then
+    begin
+      Reveal(FAll[i]);
+      Exit(True);
+    end;
+  end;
+end;
+
+function TDiagJsonView.MatchIndex: Integer;
+var
+  Row: TJsonRow;
+begin
+  Result := 0;
+  if (FSelected = nil) or not FSelected.Match then
+    Exit;
+  for Row in FAll do
+    if Row.Match then
+    begin
+      Inc(Result);
+      if Row = FSelected then
+        Exit;
+    end;
+end;
+
+procedure TDiagJsonView.ExpandAll;
+var
+  Row: TJsonRow;
+begin
+  for Row in FRoots do
+    Row.ExpandAll;
+  Rebuild;
+end;
+
+procedure TDiagJsonView.CollapseAll;
+var
+  Row: TJsonRow;
+begin
+  // bolum basliklari acik kalir, yoksa gorunum bos gibi durur
+  for Row in FAll do
+    Row.Expanded := (Row.Kind = rkSection) and (Row.Parent = nil);
+  if FRoots.IndexOf(FSelected) < 0 then
+    FSelected := nil;
+  FScroll := 0;
+  Rebuild;
+end;
+
+function TDiagJsonView.IsJsonRow(ARow: TJsonRow): Boolean;
+begin
+  Result := ARow.Kind in [rkObject, rkArray, rkString, rkNumber, rkBool, rkNull];
+end;
+
+function TDiagJsonView.RowJson(ARow: TJsonRow; ADepth: Integer): string;
+
+  function Quoted(const S: string): string;
+  begin
+    Result := '"' + S.Replace('\', '\\').Replace('"', '\"') + '"';
+  end;
+
+var
+  SB: TStringBuilder;
+  Child: TJsonRow;
+  First: Boolean;
+begin
+  if not (ARow.Kind in [rkObject, rkArray]) then
+    Exit(ARow.Raw);
+  SB := TStringBuilder.Create;
+  try
+    SB.Append(IfThen(ARow.Kind = rkArray, '[', '{'));
+    First := True;
+    for Child in ARow.Items do
+    begin
+      if not IsJsonRow(Child) then
+        Continue; // kirpildi notu
+      if not First then
+        SB.Append(',');
+      First := False;
+      SB.AppendLine.Append(' ', (ADepth + 1) * 2);
+      if ARow.Kind = rkObject then
+        SB.Append(Quoted(Child.Key)).Append(': ');
+      SB.Append(RowJson(Child, ADepth + 1));
+    end;
+    if not First then
+      SB.AppendLine.Append(' ', ADepth * 2);
+    SB.Append(IfThen(ARow.Kind = rkArray, ']', '}'));
+    Result := SB.ToString;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TDiagJsonView.CopyRow;
+begin
+  if FSelected <> nil then
+    Clipboard.AsText := RowText(FSelected);
+end;
+
+procedure TDiagJsonView.CopyValue;
+begin
+  if FSelected = nil then
+    Exit;
+  if FSelected.Kind in [rkObject, rkArray] then
+    Clipboard.AsText := RowJson(FSelected, 0)
+  else if FSelected.Kind = rkString then
+    Clipboard.AsText := Copy(FSelected.Value, 2, Length(FSelected.Value) - 2)
+  else
+    Clipboard.AsText := FSelected.Value;
+end;
+
+procedure TDiagJsonView.CopyJson;
+
+  procedure AddLines(ASB: TStringBuilder; ARow: TJsonRow; ADepth: Integer);
+  var
+    Child: TJsonRow;
+  begin
+    ASB.Append(' ', ADepth * 2);
+    if IsJsonRow(ARow) then
+    begin
+      if ARow.Key <> '' then
+        ASB.Append(ARow.Key).Append(': ');
+      ASB.AppendLine(RowJson(ARow, ADepth));
+      Exit;
+    end;
+    ASB.AppendLine(RowText(ARow));
+    for Child in ARow.Items do
+      AddLines(ASB, Child, ADepth + 1);
+  end;
+
+var
+  SB: TStringBuilder;
+begin
+  if FSelected = nil then
+    Exit;
+  if IsJsonRow(FSelected) then
+  begin
+    Clipboard.AsText := RowJson(FSelected, 0);
+    Exit;
+  end;
+  SB := TStringBuilder.Create;
+  try
+    AddLines(SB, FSelected, 0);
+    Clipboard.AsText := SB.ToString.TrimRight;
+  finally
+    SB.Free;
+  end;
+end;
+
+procedure TDiagJsonView.SetMenuCaptions(const ACaptions: array of string);
+var
+  Item: TMenuItem;
+  i: Integer;
+begin
+  FMenu.Items.Clear;
+  for i := 0 to High(ACaptions) do
+  begin
+    if i = 3 then
+    begin
+      Item := TMenuItem.Create(FMenu);
+      Item.Caption := '-';
+      FMenu.Items.Add(Item);
+    end;
+    Item := TMenuItem.Create(FMenu);
+    Item.Caption := ACaptions[i];
+    Item.Tag := i;
+    Item.OnClick := MenuClick;
+    FMenu.Items.Add(Item);
+  end;
+end;
+
+procedure TDiagJsonView.MenuClick(Sender: TObject);
+begin
+  case TComponent(Sender).Tag of
+    0: CopyRow;
+    1: CopyValue;
+    2: CopyJson;
+    3: ExpandAll;
+    4: CollapseAll;
+  end;
 end;
 
 function TDiagJsonView.HeaderHeight: Integer;
@@ -375,6 +642,8 @@ begin
       Result := Result + ': ';
     Result := Result + ARow.Value;
   end;
+  if ARow.Value2 <> '' then
+    Result := Result + ARROW + ARow.Value2;
 end;
 
 { Satiri secer ve gorunur yere kaydirir }
@@ -436,9 +705,20 @@ begin
   inherited;
   if CanFocus then
     SetFocus;
+  P := PointF(X / ScaleFactor, Y / ScaleFactor);
+  if Button = mbRight then
+  begin
+    // menu, altindaki satir icin acilir
+    Index := RowAt(P.Y);
+    if (Index >= 0) and (P.X < Width / ScaleFactor - BAR_W) then
+    begin
+      FSelected := FRows[Index];
+      Redraw;
+    end;
+    Exit;
+  end;
   if Button <> mbLeft then
     Exit;
-  P := PointF(X / ScaleFactor, Y / ScaleFactor);
   Thumb := ThumbRect;
   if not Thumb.IsEmpty and (P.X >= Width / ScaleFactor - BAR_W) and (P.Y >= HeaderHeight) then
   begin
@@ -493,8 +773,17 @@ end;
 
 procedure TDiagJsonView.MouseUp(Button: TMouseButton; Shift: TShiftState;
   X, Y: Integer);
+var
+  i: Integer;
 begin
   inherited;
+  if (Button = mbRight) and (FRows.Count > 0) then
+  begin
+    for i := 0 to 2 do
+      FMenu.Items[i].Enabled := FSelected <> nil;
+    with ClientToScreen(Point(X, Y)) do
+      FMenu.Popup(X, Y);
+  end;
   if FDragging then
   begin
     FDragging := False;
@@ -542,9 +831,13 @@ begin
         Toggle(FSelected);
     Ord('C'):
       if (Shift = [ssCtrl]) and (Index >= 0) then
-        Clipboard.AsText := RowText(FSelected)
+        CopyRow
+      else if (Shift = [ssCtrl, ssShift]) and (Index >= 0) then
+        CopyJson
       else
         Exit;
+    VK_F3:
+      FindNext(not (ssShift in Shift));
   else
     Exit;
   end;
@@ -658,7 +951,7 @@ var
   Line: ISkPaint;
   Badge: TRectF;
   Color: TAlphaColor;
-  X, Y, Base, Right: Single;
+  X, Y, Base, Right, Half, Limit: Single;
   Txt: string;
   i: Integer;
 begin
@@ -672,6 +965,29 @@ begin
   else if AIndex = FHover then
     C.DrawRoundRect(RectF(R.Left + 4, R.Top + 1, R.Right, R.Bottom - 1), 5, 5,
       FillPaint(Fade(FPalette.Text, 16)));
+  if ARow.Mark <> rmNone then
+  begin
+    // karsilastirma: eklenen yesil, silinen kirmizi, degisen turuncu
+    case ARow.Mark of
+      rmAdded: Color := STRING_COLOR;
+      rmRemoved: Color := WARN_COLOR;
+    else
+      Color := GROW_COLOR;
+    end;
+    if ARow <> FSelected then
+      C.DrawRoundRect(RectF(R.Left + 4, R.Top + 1, R.Right, R.Bottom - 1), 5, 5,
+        FillPaint(Fade(Color, 30)));
+    C.DrawRoundRect(RectF(R.Left, R.Top + 4, R.Left + 3, R.Bottom - 4), 1.5, 1.5,
+      FillPaint(Color));
+  end;
+  if ARow.Match then
+  begin
+    // aranan metnin gectigi satir
+    C.DrawRoundRect(RectF(R.Left + 4, R.Top + 1, R.Right, R.Bottom - 1), 5, 5,
+      FillPaint(Fade(GROW_COLOR, IfThen(ARow = FSelected, 70, 40))));
+    C.DrawRoundRect(RectF(R.Right - 3, R.Top + 5, R.Right, R.Bottom - 5), 1.5, 1.5,
+      FillPaint(GROW_COLOR));
+  end;
 
   // ust duzeylerin kilavuz cizgileri
   Line := LinePaint(FPalette.Grid, 1);
@@ -755,7 +1071,24 @@ begin
     TextOut(C, ':', X, Base, F, FPalette.Dim);
     X := X + F.MeasureText(': ');
   end;
-  if Right - X > 12 then
+  if (ARow.Value2 <> '') and (Right - X > 60) then
+  begin
+    // eski deger, ok, yeni deger; sigmiyorsa yer ikisi arasinda bolunur
+    Half := (Right - X - F.MeasureText(ARROW)) / 2;
+    Limit := F.MeasureText(ARow.Value);
+    if Limit + F.MeasureText(ARow.Value2) > 2 * Half then
+      if F.MeasureText(ARow.Value2) < Half then
+        Limit := 2 * Half - F.MeasureText(ARow.Value2)
+      else
+        Limit := Min(Limit, Half);
+    Txt := Fit(ARow.Value, F, Limit + 1, False);
+    TextOut(C, Txt, X, Base, F, WARN_COLOR);
+    X := X + F.MeasureText(Txt);
+    TextOut(C, ARROW, X, Base, F, FPalette.Dim);
+    X := X + F.MeasureText(ARROW);
+    TextOut(C, Fit(ARow.Value2, F, Right - X, False), X, Base, F, STRING_COLOR);
+  end
+  else if Right - X > 12 then
     TextOut(C, Fit(ARow.Value, F, Right - X, False), X, Base, F, Color);
 end;
 

@@ -1,0 +1,7 @@
+package ShotDriver;
+{$DESCRIPTION 'Screenshot driver'}
+{$DESIGNONLY}
+{$IMPLICITBUILD OFF}
+requires rtl, vcl, vclimg, designide, BarutAliDiagnosticTool;
+contains ShotDriver.Main in 'ShotDriver.Main.pas';
+end.

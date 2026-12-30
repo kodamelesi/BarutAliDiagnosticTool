@@ -43,15 +43,50 @@ var
   GLock: TCriticalSection = nil;
   GPipe: THandle = INVALID_HANDLE_VALUE;
   GNextRetry: UInt64 = 0;
+  GOwnPipe: Boolean = False;   // GPipe bu surece ozel pipe
+  GNextOwnCheck: UInt64 = 0;
+
+function OpenPipe(const AName: string): THandle;
+begin
+  Result := CreateFile(PChar(AName), GENERIC_WRITE, 0, nil, OPEN_EXISTING, 0, 0);
+end;
+
+(* Bu sureci debug eden IDE'nin paneli <ad>-<PID> pipe'ini acar. Iki IDE acikken
+  ortak ad yalniz birindedir; surece ozel pipe varsa kayitlar dogru panele gider. *)
+function OwnPipeName: string;
+begin
+  Result := Format('%s-%d', [DIAG_PIPE_NAME, GetCurrentProcessId]);
+end;
 
 function TryOpenPipe: Boolean;
+var
+  Own: THandle;
 begin
   if GPipe <> INVALID_HANDLE_VALUE then
+  begin
+    // ortak pipe'a baglandiktan sonra panel surece ozel olani acmis olabilir
+    if not GOwnPipe and (GetTickCount64 >= GNextOwnCheck) then
+    begin
+      GNextOwnCheck := GetTickCount64 + RETRY_INTERVAL_MS;
+      Own := OpenPipe(OwnPipeName);
+      if Own <> INVALID_HANDLE_VALUE then
+      begin
+        CloseHandle(GPipe);
+        GPipe := Own;
+        GOwnPipe := True;
+      end;
+    end;
     Exit(True);
+  end;
   if GetTickCount64 < GNextRetry then
     Exit(False);
-  GPipe := CreateFile(DIAG_PIPE_NAME, GENERIC_WRITE, 0, nil, OPEN_EXISTING,
-    0, 0);
+  GPipe := OpenPipe(OwnPipeName);
+  GOwnPipe := GPipe <> INVALID_HANDLE_VALUE;
+  if not GOwnPipe then
+  begin
+    GPipe := OpenPipe(DIAG_PIPE_NAME);
+    GNextOwnCheck := GetTickCount64 + RETRY_INTERVAL_MS;
+  end;
   Result := GPipe <> INVALID_HANDLE_VALUE;
   if not Result then
     GNextRetry := GetTickCount64 + RETRY_INTERVAL_MS;
@@ -63,6 +98,7 @@ begin
   begin
     CloseHandle(GPipe);
     GPipe := INVALID_HANDLE_VALUE;
+    GOwnPipe := False;
   end;
   GNextRetry := GetTickCount64 + RETRY_INTERVAL_MS;
 end;

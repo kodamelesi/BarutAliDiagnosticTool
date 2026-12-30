@@ -163,6 +163,23 @@
         'Freeze: 500 ms'
         'Freeze: 1 s')
     end
+    object cbSlow: TComboBox
+      AlignWithMargins = True
+      Left = 228
+      Top = 3
+      Width = 112
+      Height = 23
+      Hint = 'Requests or queries that take this long or longer count as slow; the marks in the lists, graphs and report follow it'
+      Margins.Left = 8
+      Margins.Right = 0
+      Align = alRight
+      Style = csDropDownList
+      ParentShowHint = False
+      ShowHint = True
+      TabOrder = 3
+      Visible = False
+      OnChange = cbSlowChange
+    end
   end
   object pcTabs: TPageControl
     Left = 0
@@ -275,6 +292,7 @@
             Caption = 'Duration (ms)'
             Width = 70
           end>
+        MultiSelect = True
         ReadOnly = True
         RowSelect = True
         TabOrder = 0
@@ -302,7 +320,7 @@
           Left = 0
           Top = 0
           Width = 512
-          Height = 22
+          Height = 27
           Align = alTop
           BevelOuter = bvNone
           TabOrder = 0
@@ -310,9 +328,9 @@
             AlignWithMargins = True
             Left = 4
             Top = 2
-            Width = 180
-            Height = 18
-            Hint = 'Shows the request and response as collapsible nodes; Ctrl+C copies the selected row'
+            Width = 118
+            Height = 23
+            Hint = 'Shows the request and response as collapsible nodes; right-click a row to copy it or its JSON'
             Margins.Left = 4
             Margins.Top = 2
             Margins.Right = 0
@@ -324,12 +342,64 @@
             TabOrder = 0
             OnClick = chkTreeClick
           end
+          object edFind: TEdit
+            AlignWithMargins = True
+            Left = 126
+            Top = 2
+            Width = 170
+            Height = 23
+            Hint = 'Searches the request and response; Enter: next, Shift+Enter: previous, Esc: clear'
+            Margins.Left = 4
+            Margins.Top = 2
+            Margins.Right = 0
+            Margins.Bottom = 2
+            Align = alLeft
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 1
+            TextHint = 'Find in details'
+            OnChange = edFindChange
+            OnKeyDown = edFindKeyDown
+            OnKeyPress = edFindKeyPress
+          end
+          object lblFind: TLabel
+            AlignWithMargins = True
+            Left = 304
+            Top = 2
+            Width = 4
+            Height = 23
+            Margins.Left = 8
+            Margins.Top = 2
+            Margins.Right = 0
+            Margins.Bottom = 2
+            Align = alLeft
+            Layout = tlCenter
+          end
+          object btnCurl: TButton
+            AlignWithMargins = True
+            Left = 444
+            Top = 2
+            Width = 64
+            Height = 23
+            Hint = 'Copies the selected request as a cURL command (bash). Hidden values stay as ***'
+            Margins.Left = 0
+            Margins.Top = 2
+            Margins.Right = 4
+            Margins.Bottom = 2
+            Align = alRight
+            Caption = 'cURL'
+            Enabled = False
+            ParentShowHint = False
+            ShowHint = True
+            TabOrder = 2
+            OnClick = btnCurlClick
+          end
         end
         object mmDetail: TMemo
           Left = 0
-          Top = 22
+          Top = 27
           Width = 512
-          Height = 128
+          Height = 123
           Align = alClient
           Font.Charset = DEFAULT_CHARSET
           Font.Color = clWindowText

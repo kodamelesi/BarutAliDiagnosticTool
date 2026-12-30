@@ -42,6 +42,7 @@ type
     Key: string;   // alan adi; dizi elemaninda ve kokte bos
     Kind: TJsonKind;
     Text: string;  // jkValue: "metin", 12, true, null
+    Raw: string;   // jkValue: kaynak metindeki hali, kacislariyla
     Items: TObjectList<TJsonNode>;
     constructor Create;
     destructor Destroy; override;
@@ -51,6 +52,7 @@ type
     Title: string;  // 'Body', 'Header'; parametre satiri degilse bos
     Name: string;
     Text: string;
+    Kind: string;   // 'HTTPHEADER', 'REQUESTBODY'...; parametre satiri degilse bos
   end;
 
 (* Kirpilmis metni de ayristirir; gelen kisim agaca girer. Metin '{' veya '['
@@ -60,10 +62,39 @@ function ParseJsonTree(const S: string; out ATruncated: Boolean): TJsonNode;
 { Istek metnini parametrelerine ayirir; PrettyRequest ile ayni kurallar }
 function SplitRequest(const S: string): TArray<TRequestPart>;
 
+type
+  TJsonDiffKind = (jdNested, jdChanged, jdAdded, jdRemoved);
+
+  { Iki JSON arasindaki fark. Agaca yalniz farkli yerler girer; ayni kalan
+    alanlar atlanir. }
+  TJsonDiff = class
+  public
+    Key: string;          // alan adi, [3] ya da [id=7]
+    IsIndex: Boolean;     // Key bir dizi elemanini gosterir
+    Kind: TJsonDiffKind;  // jdNested: fark alt dugumlerde
+    Old, New: TJsonNode;  // karsilastirilan dugumler; sahibi degildir
+    Items: TObjectList<TJsonDiff>;
+    constructor Create;
+    destructor Destroy; override;
+    { Degisen, eklenen ve silinen yerlerin sayisi }
+    function Count: Integer;
+  end;
+
+(* Ayniysa nil. Nesnelerde alan sirasi onemsizdir. Dizilerde elemanlar sirayla
+  eslestirilir; butun elemanlar tekil bir 'id' alani tasiyorsa id'ye gore. *)
+function DiffJson(AOld, ANew: TJsonNode): TJsonDiff;
+
+{ Tek satirda JSON; AMaxLen'den uzunsa kesilir }
+function JsonText(ANode: TJsonNode; AMaxLen: Integer): string;
+
+{ Istegi bash icin cURL komutuna cevirir. Ajanin maskeledigi degerler '***'
+  olarak kalir. }
+function CurlCommand(const AMethod, AUrl, ARequest: string): string;
+
 implementation
 
 uses
-  System.SysUtils, System.Math, System.RegularExpressions, BarutAliDiag.Lang;
+  System.SysUtils, System.Math, System.StrUtils, System.RegularExpressions, BarutAliDiag.Lang;
 
 const
   INDENT = 2;
@@ -266,6 +297,7 @@ begin
 
     Kind := -1;
     Part.Title := Parts[i].Groups[1].Value;
+    Part.Kind := Part.Title.ToUpper;
     for k := Low(KINDS) to High(KINDS) do
       if SameText(Part.Title, KINDS[k]) then
         Kind := k;
@@ -284,6 +316,269 @@ begin
       Part.Name := '';
     Result := Result + [Part];
   end;
+end;
+
+{ TJsonDiff }
+
+constructor TJsonDiff.Create;
+begin
+  inherited;
+  Items := TObjectList<TJsonDiff>.Create;
+end;
+
+destructor TJsonDiff.Destroy;
+begin
+  Items.Free;
+  inherited;
+end;
+
+function TJsonDiff.Count: Integer;
+var
+  Child: TJsonDiff;
+begin
+  if Kind <> jdNested then
+    Exit(1);
+  Result := 0;
+  for Child in Items do
+    Inc(Result, Child.Count);
+end;
+
+function FindKey(ANode: TJsonNode; const AKey: string): TJsonNode;
+var
+  Child: TJsonNode;
+begin
+  for Child in ANode.Items do
+    if Child.Key = AKey then
+      Exit(Child);
+  Result := nil;
+end;
+
+function SameJson(A, B: TJsonNode): Boolean;
+var
+  i: Integer;
+  Other: TJsonNode;
+begin
+  if (A.Kind <> B.Kind) or (A.Items.Count <> B.Items.Count) then
+    Exit(False);
+  if A.Kind = jkValue then
+    Exit(A.Text = B.Text);
+  for i := 0 to A.Items.Count - 1 do
+  begin
+    Other := B.Items[i];
+    if (A.Kind = jkObject) and (Other.Key <> A.Items[i].Key) then
+      Other := FindKey(B, A.Items[i].Key);
+    if (Other = nil) or not SameJson(A.Items[i], Other) then
+      Exit(False);
+  end;
+  Result := True;
+end;
+
+{ Dizinin butun elemanlari tekil bir 'id' degeri tasiyan nesnelerse id'leri }
+function ArrayIds(ANode: TJsonNode; out AIds: TArray<string>): Boolean;
+var
+  Seen: TDictionary<string, Boolean>;
+  Item, Field: TJsonNode;
+  Id: string;
+  i: Integer;
+begin
+  Result := ANode.Items.Count > 0;
+  SetLength(AIds, ANode.Items.Count);
+  Seen := TDictionary<string, Boolean>.Create;
+  try
+    for i := 0 to ANode.Items.Count - 1 do
+    begin
+      Item := ANode.Items[i];
+      Id := '';
+      if Item.Kind = jkObject then
+        for Field in Item.Items do
+          if SameText(Field.Key, 'id') and (Field.Kind = jkValue) then
+            Id := Field.Text;
+      if (Id = '') or Seen.ContainsKey(Id) then
+        Exit(False);
+      Seen.Add(Id, True);
+      AIds[i] := Id;
+    end;
+  finally
+    Seen.Free;
+  end;
+end;
+
+function DiffJson(AOld, ANew: TJsonNode): TJsonDiff;
+
+  procedure Add(AParent: TJsonDiff; AKind: TJsonDiffKind; const AKey: string;
+    A, B: TJsonNode);
+  var
+    Child: TJsonDiff;
+  begin
+    if AKind = jdNested then
+    begin
+      Child := DiffJson(A, B);
+      if Child = nil then
+        Exit;
+    end
+    else
+    begin
+      Child := TJsonDiff.Create;
+      Child.Kind := AKind;
+      Child.Old := A;
+      Child.New := B;
+    end;
+    Child.Key := AKey;
+    Child.IsIndex := AParent.Old.Kind = jkArray;
+    AParent.Items.Add(Child);
+  end;
+
+var
+  Node, Other: TJsonNode;
+  OldIds, NewIds: TArray<string>;
+  Index: TDictionary<string, Integer>;
+  i, k: Integer;
+begin
+  Result := nil;
+  if SameJson(AOld, ANew) then
+    Exit;
+  Result := TJsonDiff.Create;
+  Result.Old := AOld;
+  Result.New := ANew;
+  if (AOld.Kind <> ANew.Kind) or (AOld.Kind = jkValue) then
+  begin
+    Result.Kind := jdChanged;
+    Exit;
+  end;
+  Result.Kind := jdNested;
+  if AOld.Kind = jkObject then
+  begin
+    for Node in AOld.Items do
+    begin
+      Other := FindKey(ANew, Node.Key);
+      if Other = nil then
+        Add(Result, jdRemoved, Node.Key, Node, nil)
+      else
+        Add(Result, jdNested, Node.Key, Node, Other);
+    end;
+    for Node in ANew.Items do
+      if FindKey(AOld, Node.Key) = nil then
+        Add(Result, jdAdded, Node.Key, nil, Node);
+  end
+  else if ArrayIds(AOld, OldIds) and ArrayIds(ANew, NewIds) then
+  begin
+    Index := TDictionary<string, Integer>.Create;
+    try
+      for i := 0 to High(NewIds) do
+        Index.Add(NewIds[i], i);
+      for i := 0 to High(OldIds) do
+        if Index.TryGetValue(OldIds[i], k) then
+        begin
+          Add(Result, jdNested, '[id=' + OldIds[i] + ']', AOld.Items[i], ANew.Items[k]);
+          Index[OldIds[i]] := -1;
+        end
+        else
+          Add(Result, jdRemoved, '[id=' + OldIds[i] + ']', AOld.Items[i], nil);
+      for i := 0 to High(NewIds) do
+        if Index[NewIds[i]] >= 0 then
+          Add(Result, jdAdded, '[id=' + NewIds[i] + ']', nil, ANew.Items[i]);
+    finally
+      Index.Free;
+    end;
+  end
+  else
+    for i := 0 to Max(AOld.Items.Count, ANew.Items.Count) - 1 do
+      if i >= ANew.Items.Count then
+        Add(Result, jdRemoved, Format('[%d]', [i]), AOld.Items[i], nil)
+      else if i >= AOld.Items.Count then
+        Add(Result, jdAdded, Format('[%d]', [i]), nil, ANew.Items[i])
+      else
+        Add(Result, jdNested, Format('[%d]', [i]), AOld.Items[i], ANew.Items[i]);
+end;
+
+function JsonText(ANode: TJsonNode; AMaxLen: Integer): string;
+var
+  SB: TStringBuilder;
+
+  procedure Add(N: TJsonNode);
+  var
+    i: Integer;
+  begin
+    if SB.Length > AMaxLen then
+      Exit;
+    if N.Kind = jkValue then
+    begin
+      SB.Append(N.Text);
+      Exit;
+    end;
+    SB.Append(IfThen(N.Kind = jkArray, '[', '{'));
+    for i := 0 to N.Items.Count - 1 do
+    begin
+      if i > 0 then
+        SB.Append(', ');
+      if N.Kind = jkObject then
+        SB.Append('"').Append(N.Items[i].Key).Append('": ');
+      Add(N.Items[i]);
+    end;
+    SB.Append(IfThen(N.Kind = jkArray, ']', '}'));
+  end;
+
+begin
+  SB := TStringBuilder.Create;
+  try
+    Add(ANode);
+    Result := SB.ToString;
+    if Length(Result) > AMaxLen then
+      Result := Copy(Result, 1, AMaxLen) + '…';
+  finally
+    SB.Free;
+  end;
+end;
+
+function CurlCommand(const AMethod, AUrl, ARequest: string): string;
+
+  { bash: tek tirnak icinde yalniz tek tirnagin kendisi kacirilir }
+  function Quoted(const S: string): string;
+  begin
+    Result := '''' + S.Replace('''', '''\''''') + '''';
+  end;
+
+var
+  Part: TRequestPart;
+  Url, Line, Body: string;
+  Lines: TArray<string>;
+  HasType: Boolean;
+begin
+  Url := AUrl;
+  Lines := nil;
+  Body := '';
+  HasType := False;
+  for Part in SplitRequest(ARequest) do
+    if Part.Kind = 'HTTPHEADER' then
+    begin
+      Lines := Lines + ['-H ' + Quoted(Part.Name + ': ' + Part.Text)];
+      HasType := HasType or SameText(Part.Name, 'Content-Type');
+    end
+    else if Part.Kind = 'COOKIE' then
+      Lines := Lines + ['-b ' + Quoted(Part.Name + '=' + Part.Text)]
+    else if (Part.Kind = 'QUERY') or
+            ((Part.Kind = 'GETORPOST') and SameText(AMethod, 'GET')) then
+    begin
+      // adres cogu zaman sorgu parametreleriyle birlikte gelir
+      if Pos(Part.Name + '=', Url) = 0 then
+        if Pos('?', Url) > 0 then
+          Url := Url + '&' + Part.Name + '=' + Part.Text
+        else
+          Url := Url + '?' + Part.Name + '=' + Part.Text;
+    end
+    else if Part.Kind = 'GETORPOST' then
+      Lines := Lines + ['--data-urlencode ' + Quoted(Part.Name + '=' + Part.Text)]
+    else if (Part.Kind = 'REQUESTBODY') or (Part.Kind = '') then
+      Body := Part.Text;
+  if Body <> '' then
+  begin
+    if not HasType and CharInSet(Body.TrimLeft[1], ['{', '[']) then
+      Lines := Lines + ['-H ' + Quoted('Content-Type: application/json')];
+    Lines := Lines + ['--data-raw ' + Quoted(Body)];
+  end;
+  Result := 'curl -X ' + AMethod.ToUpper + ' ' + Quoted(Url);
+  for Line in Lines do
+    Result := Result + ' \'#10'  ' + Line;
 end;
 
 function PrettyRequest(const S: string): string;
@@ -427,6 +722,7 @@ var
     Child: TJsonNode;
     Key: string;
     Closer: Char;
+    Start: Integer;
   begin
     Result := TJsonNode.Create;
     Result.Kind := jkValue;
@@ -473,9 +769,19 @@ var
       end;
     end
     else if Body[P] = '"' then
-      Result.Text := '"' + ReadString + '"'
+    begin
+      Start := P;
+      Result.Text := '"' + ReadString + '"';
+      Result.Raw := Copy(Body, Start, P - Start);
+      // kirpilmis metinde kapanis tirnagi yoktur
+      if (Length(Result.Raw) < 2) or not Result.Raw.EndsWith('"') then
+        Result.Raw := Result.Raw + '"';
+    end
     else
+    begin
       Result.Text := ReadBare;
+      Result.Raw := Result.Text;
+    end;
   end;
 
 begin
