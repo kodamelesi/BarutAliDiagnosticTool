@@ -80,6 +80,13 @@ type
     function Resolve(APid: Cardinal; AJob: THotJob; ABudgetMs: Integer): Boolean;
     { Cevrilmis adreslerden agaci kurar; satir yoksa bos }
     function Analyze(const AFreeze: TFreeze): THotLines;
+    { Verilen adresleri ANext'ten baslayarak en cok ABudgetMs kadar cevirir;
+      True: hepsi bitti ya da surec debugger'da degil }
+    function ResolveAddresses(APid: Cardinal; const AAddresses: TArray<UInt64>;
+      var ANext: Integer; ABudgetMs: Integer): Boolean;
+    { Cevrilmis adres programin kendi kaynagindaysa satiri ve yordami }
+    function OwnPlace(AAddress: UInt64; out AFileName: string; out ALine: Integer;
+      out ARoutine: string): Boolean;
   end;
 
 { Surenin en az yarisinin gectigi en icteki satir; yoksa -1 }
@@ -418,6 +425,61 @@ begin
       Exit;
   until GetTickCount64 >= Limit;
   Result := False;
+end;
+
+function THotspots.ResolveAddresses(APid: Cardinal; const AAddresses: TArray<UInt64>;
+  var ANext: Integer; ABudgetMs: Integer): Boolean;
+var
+  DebugSvc: IOTADebuggerServices;
+  Process: IOTAProcess;
+  Limit: UInt64;
+  P: TPlace;
+begin
+  Result := True;
+  if ANext >= Length(AAddresses) then
+    Exit;
+  if not Supports(BorlandIDEServices, IOTADebuggerServices, DebugSvc) then
+    Exit;
+  Process := DebugSvc.CurrentProcess;
+  try
+    if (Process = nil) or (Cardinal(Process.OSProcessId) <> APid) then
+      Exit;
+  except
+    Exit; // surec o anda bitiyor
+  end;
+  Limit := GetTickCount64 + UInt64(ABudgetMs);
+  repeat
+    if not FPlaces.ContainsKey(AAddresses[ANext]) then
+    begin
+      P := Default(TPlace);
+      try
+        if not Lookup(Process, AAddresses[ANext], P.FileName, P.Line) then
+          P := Default(TPlace);
+      except
+        Exit;
+      end;
+      P.Own := (P.FileName <> '') and
+        not StartsText(FRtlSource, P.FileName) and FileExists(P.FileName);
+      FPlaces.Add(AAddresses[ANext], P);
+    end;
+    Inc(ANext);
+    if ANext >= Length(AAddresses) then
+      Exit;
+  until GetTickCount64 >= Limit;
+  Result := False;
+end;
+
+function THotspots.OwnPlace(AAddress: UInt64; out AFileName: string;
+  out ALine: Integer; out ARoutine: string): Boolean;
+var
+  P: TPlace;
+begin
+  Result := FPlaces.TryGetValue(AAddress, P) and P.Own;
+  if not Result then
+    Exit;
+  AFileName := P.FileName;
+  ALine := P.Line;
+  ARoutine := RoutineOf(P);
 end;
 
 function THotspots.Analyze(const AFreeze: TFreeze): THotLines;

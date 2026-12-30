@@ -77,7 +77,7 @@ const TOOLS = [
     description: 'Exceptions the debugger stopped on (Errors tab): class, message, count, source location and call stack.',
     properties: { limit, filter, ide } },
   { name: 'diag_memory', cmd: 'memory',
-    description: 'Object counts by class (Memory tab), the classes that grew most first. Needs at least one count; start one with diag_count_objects. To find a leak: count, repeat the operation in the program, count again. "holders" is the result of the last diag_find_holders search.',
+    description: 'Object counts by class (Memory tab), the classes that grew most first. Needs at least one count; start one with diag_count_objects. To find a leak: count, repeat the operation in the program, count again. "holders" is the result of the last diag_find_holders search, "creators" that of diag_find_creators.',
     properties: { limit, filter, issues: { type: 'boolean', description: 'Only classes that grew since the first count.' }, ide } },
   { name: 'diag_measurements', cmd: 'measurements',
     description: 'Finished measurements (duration, memory, handles, requests, queries, freezes and more) and the comparison of the two the panel currently compares.',
@@ -93,6 +93,9 @@ const TOOLS = [
     description: 'Searches which classes hold the objects of one class (the "Who holds it?" button of the Memory tab): the way to see why objects that keep growing are not freed. Needs a count first. Read diag_memory until "searching_holders" is false; the result is its "holders" part.',
     properties: { class: { type: 'string', description: 'Class name as diag_memory lists it.' }, unit: { type: 'string', description: 'Unit of the class; only needed when several classes share the name.' }, ide },
     required: ['class'] },
+  { name: 'diag_find_creators', cmd: 'find_creators',
+    description: 'Shows which source lines create the objects of one class that stay alive (the "Who creates it?" button of the Memory tab). Two calls: the first starts watching the class (only objects created from then on are seen); after the user repeats the operation in the program, the second call with the same class reads the living ones. Then read diag_memory until "resolving_creators" is false; the result is its "creators" part. The program must be built with the DiagAgent.Alloc unit; needs a count first. Pass stop=true to end the watch.',
+    properties: { class: { type: 'string', description: 'Class name as diag_memory lists it.' }, unit: { type: 'string', description: 'Unit of the class; only needed when several classes share the name.' }, stop: { type: 'boolean', description: 'Ends the watch.' }, ide } },
   { name: 'diag_clear', cmd: 'clear',
     description: 'Clears the panel: graphs, events, requests, queries, exceptions and object counts. Measurements are kept. Ask the user before clearing data they may still want.',
     properties: { ide } },
@@ -165,7 +168,7 @@ async function handle(message) {
       send({ jsonrpc: '2.0', id, result: {
         protocolVersion: (params && params.protocolVersion) || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.2.0', icons: SERVER_ICONS },
+        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.3.0', icons: SERVER_ICONS },
         instructions: 'Reads the Diagnostic Tool panel of the Delphi IDE on this computer. The panel must be open and the program must run under the debugger. Start with diag_status. Lists return summaries; ask for one request, query or event by id to see its content.',
       } });
     } else if (method === 'ping') {

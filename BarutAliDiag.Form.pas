@@ -22,7 +22,7 @@ uses
   System.Generics.Collections, System.JSON, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, Vcl.Menus, DockForm, ToolsAPI,
   BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
-  BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
+  BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Alloc, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
   BarutAliDiag.Json, BarutAliDiag.JsonView;
 
 type
@@ -176,6 +176,11 @@ type
     pnlHolders: TPanel;
     lblHolders: TLabel;
     lvHolders: TListView;
+    btnCreators: TButton;
+    splCreators: TSplitter;
+    pnlCreators: TPanel;
+    lblCreators: TLabel;
+    lvCreators: TListView;
     tsMeasure: TTabSheet;
     lvMeasure: TListView;
     splCompare: TSplitter;
@@ -226,6 +231,8 @@ type
       Selected: Boolean);
     procedure btnHoldersClick(Sender: TObject);
     procedure lvHoldersDblClick(Sender: TObject);
+    procedure btnCreatorsClick(Sender: TObject);
+    procedure lvCreatorsDblClick(Sender: TObject);
   private
     FSampler: TProcessSampler;
     FReportExe: string;         // son izlenen program
@@ -284,10 +291,23 @@ type
     FHeapSort: Integer;         // tiklanan sutun; -1: surekli artanlar basta
     FHolderJob: THeapHolderScan; // suren "kim tutuyor" aramasi
     FHolders: THeapHolders;      // son aramanin sonucu; Name bos: yok
+    FAlloc: TAllocWatch;         // ajanla paylasilan alan; nil: izleme yok
+    FAllocVmt: UInt64;           // olusturulmasi izlenen sinif
+    FCreators: TCreators;        // Name bos: yok
+    FCreatorRecs: TArray<TAllocRecord>; // satirlari aranan kayitlar
+    FCreatorAddrs: TArray<UInt64>;
+    FCreatorNext: Integer;
+    FCreatorBusy: Boolean;
     procedure CheckHeap;
     procedure StartHolders(AVmt: UInt64);
     procedure CheckHolders;
     procedure ShowHolders;
+    procedure ShowHeapDetail(APanel: TPanel; ASplitter: TSplitter; AShow: Boolean);
+    procedure StartCreators(const ARow: THeapRow);
+    procedure ReadCreators;
+    procedure CheckCreators;
+    procedure ShowCreators;
+    procedure StopCreators;
     procedure ClearHeap;
     procedure UpdateHeapButton;
     procedure ShowHeap;
@@ -1029,6 +1049,7 @@ begin
   FTimer.Enabled := False;
   FFreezeTimer.Enabled := False;
   StopFreezeWatch;
+  StopCreators; // program izleme acik kalmasin
   FreeAndNil(FHeapJob);
   FreeAndNil(FHolderJob);
   FreeAndNil(FFreezes);
@@ -1668,6 +1689,16 @@ begin
     btnHolders.Caption := Tx('Searching...')
   else
     btnHolders.Caption := Tx('Who holds it?');
+  // izlenen sinif (ya da hicbiri) seciliyken ikinci basis sonucu okur
+  if FCreatorBusy then
+    btnCreators.Caption := Tx('Searching...')
+  else if (FAlloc <> nil) and
+     (not HeapRowOf(lvHeap.Selected, R) or not R.IsClass or (R.Vmt = FAllocVmt)) then
+    btnCreators.Caption := Tx('Show creators')
+  else
+    btnCreators.Caption := Tx('Who creates it?');
+  btnCreators.Enabled := not FCreatorBusy and (FSampler.Pid <> 0) and
+    ((FAlloc <> nil) or (HeapRowOf(lvHeap.Selected, R) and R.IsClass));
 end;
 
 procedure TBarutAliDiagToolForm.lvHeapSelectItem(Sender: TObject; Item: TListItem;
@@ -1706,6 +1737,165 @@ begin
   UpdateHeapButton;
 end;
 
+{ ---- Kim olusturuyor ---- }
+
+procedure TBarutAliDiagToolForm.btnCreatorsClick(Sender: TObject);
+var
+  R: THeapRow;
+begin
+  if FCreatorBusy or (FSampler.Pid = 0) then
+    Exit;
+  if HeapRowOf(lvHeap.Selected, R) and R.IsClass and
+     ((FAlloc = nil) or (R.Vmt <> FAllocVmt)) then
+    StartCreators(R)
+  else if FAlloc <> nil then
+    ReadCreators;
+end;
+
+{ Sinifin bundan sonra olusturulan nesnelerini izlemeye baslar }
+procedure TBarutAliDiagToolForm.StartCreators(const ARow: THeapRow);
+var
+  Size: Integer;
+begin
+  StopCreators;
+  FCreators := Default(TCreators);
+  FCreators.Name := ARow.Name;
+  FCreators.UnitName := ARow.UnitName;
+  FAlloc := TAllocWatch.Create(FSampler.Pid);
+  Size := 0;
+  if not FAlloc.Available then
+    FCreators.Error := Tx('The program is not built with the DiagAgent.Alloc unit. Add ' +
+      'the unit to the uses list of the project and rebuild.')
+  else
+  begin
+    Size := FAlloc.InstanceSizeOf(ARow.Vmt);
+    if Size = 0 then
+      FCreators.Error := ARow.Name + Tx(': the instance size of the class could not be read.');
+  end;
+  if FCreators.Error <> '' then
+    FreeAndNil(FAlloc)
+  else
+  begin
+    FAllocVmt := ARow.Vmt;
+    FAlloc.Start(Size);
+    FCreators.Watching := True;
+  end;
+  ShowCreators;
+  UpdateHeapButton;
+end;
+
+procedure TBarutAliDiagToolForm.StopCreators;
+begin
+  if FAlloc <> nil then
+    FAlloc.Stop;
+  FreeAndNil(FAlloc);
+  FAllocVmt := 0;
+  FCreatorBusy := False;
+  FCreatorRecs := nil;
+  FCreatorAddrs := nil;
+  FCreators.Watching := False;
+end;
+
+{ Yasayan kayitlari okur; satirlari CheckCreators arar }
+procedure TBarutAliDiagToolForm.ReadCreators;
+begin
+  if (FAlloc = nil) or FCreatorBusy then
+    Exit;
+  if not FAlloc.Available then // program kapanmis
+  begin
+    StopCreators;
+    FCreators.Error := Tx('The program ended; the watch is over.');
+    ShowCreators;
+    UpdateHeapButton;
+    Exit;
+  end;
+  FCreatorRecs := FAlloc.Snapshot(FAllocVmt);
+  FCreators.Dropped := FAlloc.Dropped;
+  FCreatorAddrs := CreatorAddresses(FCreatorRecs);
+  FCreatorNext := 0;
+  FCreatorBusy := True;
+  UpdateHeapButton;
+end;
+
+{ Adresleri IDE'yi bekletmeden parca parca satira cevirir, bitince gosterir }
+procedure TBarutAliDiagToolForm.CheckCreators;
+begin
+  if not FCreatorBusy then
+    Exit;
+  if not FHotspots.ResolveAddresses(FSampler.Pid, FCreatorAddrs, FCreatorNext, 25) then
+    Exit;
+  FCreatorBusy := False;
+  FCreators.Shown := True;
+  FCreators.Objects := Length(FCreatorRecs);
+  FCreators.Rows := GroupCreators(FCreatorRecs,
+    function(AAddress: UInt64; out AFrame: TCreatorFrame): Boolean
+    begin
+      AFrame := Default(TCreatorFrame);
+      Result := FHotspots.OwnPlace(AAddress, AFrame.FileName, AFrame.Line, AFrame.Routine);
+    end, FCreators.Unknown);
+  FCreatorRecs := nil;
+  FCreatorAddrs := nil;
+  ShowCreators;
+  UpdateHeapButton;
+end;
+
+function CreatorsNote(const ACreators: TCreators): string;
+begin
+  if ACreators.Error <> '' then
+    Exit(ACreators.Error);
+  if not ACreators.Shown then
+    Exit(Format(Tx('Watching %s. Do the operation you suspect in the program, then ' +
+      'press "Show creators".'), [ACreators.Name]));
+  Result := Format(Tx('%s: %.0n objects created since the watch started are still alive.'),
+    [ACreators.Name, ACreators.Objects + 0.0]);
+  if ACreators.Unknown > 0 then
+    Result := Result + Format(Tx(' %.0n of them have no line of the program in their stack.'),
+      [ACreators.Unknown + 0.0]);
+  if ACreators.Dropped > 0 then
+    Result := Result + Format(Tx(' %.0n allocations could not be recorded (area full).'),
+      [ACreators.Dropped + 0.0]);
+  if not ACreators.Watching then
+    Result := Result + Tx(' The watch is over.');
+end;
+
+procedure TBarutAliDiagToolForm.ShowCreators;
+const
+  MAX_ROWS = 300;
+var
+  Row: TCreatorRow;
+  Item: TListItem;
+begin
+  ShowHeapDetail(pnlCreators, splCreators, FCreators.Name <> '');
+  lblCreators.Caption := CreatorsNote(FCreators);
+  lblCreators.Hint := lblCreators.Caption;
+  lvCreators.Items.BeginUpdate;
+  try
+    lvCreators.Items.Clear;
+    for Row in FCreators.Rows do
+    begin
+      if lvCreators.Items.Count >= MAX_ROWS then
+        Break;
+      Item := lvCreators.Items.Add;
+      Item.Caption := Row.Frames[0].Text;
+      Item.SubItems.Add(Format('%.0n', [Row.Count + 0.0]));
+      Item.SubItems.Add(Row.Callers);
+    end;
+  finally
+    lvCreators.Items.EndUpdate;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvCreatorsDblClick(Sender: TObject);
+var
+  i: Integer;
+begin
+  if lvCreators.Selected = nil then
+    Exit;
+  i := lvCreators.Selected.Index;
+  if i < Length(FCreators.Rows) then
+    OpenSource(FCreators.Rows[i].Frames[0].FileName, FCreators.Rows[i].Frames[0].Line);
+end;
+
 function HolderViaText(AVia: THolderVia): string;
 begin
   case AVia of
@@ -1721,6 +1911,40 @@ begin
   Result := HolderViaText(ARow.Via);
   if ARow.Mutual then
     Result := Result + Tx(' (mutual)');
+end;
+
+{ Sinif listesinin altindaki bolumu gosterir ya da gizler. Tutanlar ve
+  olusturanlar ayni yeri paylasir: ikisi birden acilirsa dar panelde sinif
+  listesine ve dugmelere yer kalmaz. Bolum sekmenin yarisini gecmez. }
+procedure TBarutAliDiagToolForm.ShowHeapDetail(APanel: TPanel; ASplitter: TSplitter;
+  AShow: Boolean);
+var
+  Other: TPanel;
+  OtherSplitter: TSplitter;
+begin
+  if APanel = pnlHolders then
+  begin
+    Other := pnlCreators;
+    OtherSplitter := splCreators;
+  end
+  else
+  begin
+    Other := pnlHolders;
+    OtherSplitter := splHolders;
+  end;
+  if AShow then
+  begin
+    Other.Visible := False;
+    OtherSplitter.Visible := False;
+    if APanel.Height > APanel.Parent.ClientHeight div 2 then
+      APanel.Height := Max(60, APanel.Parent.ClientHeight div 2);
+  end;
+  if AShow = APanel.Visible then
+    Exit;
+  APanel.Visible := AShow;
+  ASplitter.Visible := AShow;
+  if AShow then
+    ASplitter.Top := APanel.Top - ASplitter.Height;
 end;
 
 function HoldersNote(const AHolders: THeapHolders): string;
@@ -1752,13 +1976,7 @@ var
   Row: THolderRow;
   Item: TListItem;
 begin
-  if (FHolders.Name <> '') <> pnlHolders.Visible then
-  begin
-    pnlHolders.Visible := FHolders.Name <> '';
-    splHolders.Visible := pnlHolders.Visible;
-    if pnlHolders.Visible then
-      splHolders.Top := pnlHolders.Top - splHolders.Height;
-  end;
+  ShowHeapDetail(pnlHolders, splHolders, FHolders.Name <> '');
   lblHolders.Caption := HoldersNote(FHolders);
   lblHolders.Hint := lblHolders.Caption;
   lvHolders.Items.BeginUpdate;
@@ -1798,6 +2016,9 @@ begin
   FreeAndNil(FHolderJob);
   FHolders := Default(THeapHolders);
   ShowHolders;
+  StopCreators;
+  FCreators := Default(TCreators);
+  ShowCreators;
   FHeapCounts := nil;
   FHeapRows := nil;
   ShowHeap;
@@ -2612,6 +2833,16 @@ begin
       for i := 0 to Min(High(FHolders.Rows), MAX_GROUPS - 1) do
         Rep.Row([FHolders.Rows[i].Name, FHolders.Rows[i].UnitName, HolderHow(FHolders.Rows[i]),
           IntToStr(FHolders.Rows[i].Holders), IntToStr(FHolders.Rows[i].Refs)]);
+      Rep.EndTable;
+    end;
+    if (FCreators.Name <> '') and FCreators.Shown and (FCreators.Rows <> nil) then
+    begin
+      Rep.Heading(Format(Tx('Creators of %s objects'), [FCreators.Name]), riHeap);
+      Rep.Paragraph(CreatorsNote(FCreators));
+      Rep.BeginTable([Tx('Created at'), Tx('#Objects'), Tx('Callers')], 0);
+      for i := 0 to Min(High(FCreators.Rows), MAX_GROUPS - 1) do
+        Rep.Row([FCreators.Rows[i].Frames[0].Text, IntToStr(FCreators.Rows[i].Count),
+          FCreators.Rows[i].Callers]);
       Rep.EndTable;
     end;
     WriteTimeline;
@@ -3634,6 +3865,7 @@ begin
   CheckError;
   CheckHeap;
   CheckHolders;
+  CheckCreators;
   if FFreeze = nil then
     Exit;
   T := GetTickCount64;
@@ -4514,7 +4746,10 @@ var
     MAX_MUTUAL_NAMES = 60; // yalniz ad; satir sinirindan bagimsiz
   var
     Arr, Parts: TJSONArray;
-    O, Holders: TJSONObject;
+    O, Holders, Creators: TJSONObject;
+    Stack: TJSONArray;
+    C: TCreatorRow;
+    F: TCreatorFrame;
     Real, Mutual: Integer;
     Rows: TArray<THeapRow>;
     R: THeapRow;
@@ -4554,6 +4789,39 @@ var
         O.AddPair('rising_in_last_three_counts', TJSONBool.Create(True));
       O.AddPair('history', R.History);
       Arr.Add(O);
+    end;
+    // "kim olusturuyor" izlemesi
+    AReply.AddPair('resolving_creators', TJSONBool.Create(FCreatorBusy));
+    if FCreators.Name <> '' then
+    begin
+      Creators := TJSONObject.Create;
+      AReply.AddPair('creators', Creators);
+      Creators.AddPair('class', FCreators.Name);
+      if FCreators.UnitName <> '' then
+        Creators.AddPair('unit', FCreators.UnitName);
+      Creators.AddPair('watching', TJSONBool.Create(FCreators.Watching));
+      Creators.AddPair('note', CreatorsNote(FCreators));
+      if FCreators.Shown then
+      begin
+        Creators.AddPair('living_objects_created_since_watch',
+          TJSONNumber.Create(FCreators.Objects));
+        Creators.AddPair('without_own_source_line', TJSONNumber.Create(FCreators.Unknown));
+        Arr := TJSONArray.Create;
+        Creators.AddPair('created_at', Arr);
+        for C in FCreators.Rows do
+        begin
+          if Arr.Count >= Limit then
+            Break;
+          O := TJSONObject.Create;
+          O.AddPair('objects', TJSONNumber.Create(C.Count));
+          Stack := TJSONArray.Create;
+          O.AddPair('stack_innermost_first', Stack);
+          for F in C.Frames do
+            Stack.Add(Format('%s  %s:%d', [F.Routine, F.FileName, F.Line]).Trim);
+          Arr.Add(O);
+        end;
+        Creators.AddPair('rows', TJSONNumber.Create(Length(FCreators.Rows)));
+      end;
     end;
     // son "kim tutuyor" aramasi
     AReply.AddPair('searching_holders', TJSONBool.Create(FHolderJob <> nil));
@@ -4702,6 +4970,60 @@ var
       'searching_holders is false, then see "holders"');
   end;
 
+  procedure FindCreators;
+  var
+    Name, AUnit: string;
+    R, Found: THeapRow;
+    Matches: Integer;
+  begin
+    NeedProcess;
+    Name := AQuery.GetValue<string>('class', '');
+    AUnit := AQuery.GetValue<string>('unit', '');
+    if AQuery.GetValue<Boolean>('stop', False) then
+    begin
+      StopCreators;
+      ShowCreators;
+      UpdateHeapButton;
+      AReply.AddPair('watching', TJSONBool.Create(False));
+      Exit;
+    end;
+    if Name = '' then
+      raise Exception.Create('"class" is required');
+    if FCreatorBusy then
+      raise Exception.Create('The last read is still being resolved; read "memory" ' +
+        'until resolving_creators is false');
+    Matches := 0;
+    for R in FHeapRows do
+      if R.IsClass and SameText(R.Name, Name) and
+         ((AUnit = '') or SameText(R.UnitName, AUnit)) then
+      begin
+        Found := R;
+        Inc(Matches);
+      end;
+    if Matches = 0 then
+      raise Exception.CreateFmt('Class "%s" is not in the last count; run "count_objects" ' +
+        'first and use the name as "memory" lists it', [Name]);
+    if Matches > 1 then
+      raise Exception.CreateFmt('%d classes are named "%s"; pass "unit" too', [Matches, Name]);
+    if (FAlloc <> nil) and (FAllocVmt = Found.Vmt) then
+    begin
+      ReadCreators;
+      AReply.AddPair('reading', TJSONBool.Create(FCreatorBusy));
+      AReply.AddPair('note', 'Read "memory" until resolving_creators is false, then see ' +
+        '"creators". The watch goes on; call again to read later, or pass stop=true');
+    end
+    else
+    begin
+      StartCreators(Found);
+      if FCreators.Error <> '' then
+        raise Exception.Create(FCreators.Error + ' (the program must be built with the ' +
+          'DiagAgent.Alloc unit in its uses list)');
+      AReply.AddPair('watching', TJSONBool.Create(True));
+      AReply.AddPair('note', 'Only objects created from now on are seen. Let the user ' +
+        'repeat the operation in the program, then call this tool again with the same class');
+    end;
+  end;
+
   procedure SaveReportTo;
   var
     Path: string;
@@ -4753,6 +5075,8 @@ begin
   end
   else if ACmd = 'find_holders' then
     FindHolders
+  else if ACmd = 'find_creators' then
+    FindCreators
   else if ACmd = 'clear' then
   begin
     btnClearClick(nil);

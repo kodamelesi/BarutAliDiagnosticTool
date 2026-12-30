@@ -109,6 +109,7 @@
         <DCCReference Include="BarutAliDiag.Hotspot.pas"/>
         <DCCReference Include="BarutAliDiag.Errors.pas"/>
         <DCCReference Include="BarutAliDiag.Heap.pas"/>
+        <DCCReference Include="BarutAliDiag.Alloc.pas"/>
         <DCCReference Include="BarutAliDiag.Measure.pas"/>
         <DCCReference Include="BarutAliDiag.PcInfo.pas"/>
         <DCCReference Include="BarutAliDiag.Report.pas"/>

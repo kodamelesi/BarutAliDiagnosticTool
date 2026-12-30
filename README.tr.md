@@ -110,6 +110,12 @@ Ajan, `TADOConnection` bağlanınca ADO bağlantısına ikinci bir olay dinleyic
 
 **HTTP istekleri**: `RESTRequest.Execute` yerine `DiagExecute(RESTRequest)` (`DiagAgent.Rest`).
 
+**Nesneleri kim oluşturuyor**: `uses` listesine `DiagAgent.Alloc` ekleyin (başka bir bellek
+yöneticisi, örneğin FastMM kullanıyorsanız ondan sonra). Bellek sekmesinde bir sınıfı seçip
+**Kim oluşturuyor?** düğmesine basın, işlemi programda yapın, sonra **Oluşturanları göster**e
+basın: izleme başladıktan sonra oluşturulup hâlâ yaşayan nesneler, oluşturuldukları kaynak
+satırına göre listelenir. İzleme kapalıyken birimin ölçülebilir bir maliyeti yoktur.
+
 **Yerelde çalışan Node.js API**: `agent/diag-agent.js` dosyasını projeye kopyalayın:
 
 ```js
@@ -151,6 +157,7 @@ Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; No
 | `diag_errors` | Exception'lar ve çağrı yığınları |
 | `diag_memory`, `diag_count_objects` | Sınıflara göre nesne sayıları; yeni sayım başlatır |
 | `diag_find_holders` | Bir sınıfın nesnelerini kimin tuttuğunu arar; sonuç `diag_memory` yanıtının `holders` bölümünde |
+| `diag_find_creators` | Bir sınıfın yaşayan nesnelerini hangi satırların oluşturduğunu gösterir: ilk çağrı izlemeyi başlatır, ikincisi okur; sonuç `diag_memory` yanıtının `creators` bölümünde |
 | `diag_measurements`, `diag_measure` | Ölçümler ve karşılaştırma; ölçümü başlatır/bitirir |
 | `diag_clear`, `diag_report` | Paneli temizler; HTML raporu kaydeder |
 
@@ -183,6 +190,7 @@ Panel, `\.\pipe\BarutAliDiagToolQuery-<IDE PID>` adlı bir kanaldan yanıt verir
 | `agent/DiagAgent.UniDac` | Uygulama tarafı: UniDAC sorguları |
 | `agent/DiagAgent.FireDac` | Uygulama tarafı: FireDAC sorguları |
 | `agent/DiagAgent.Ado` | Uygulama tarafı: ADO (dbGo) sorguları |
+| `agent/DiagAgent.Alloc` | Uygulama tarafı: izlenen sınıfın oluşturulma yığınlarını kaydeder |
 | `agent/diag-agent.js` | Node.js API tarafı: Prisma ve mssql sorguları |
 
 ## Dil

@@ -45,6 +45,7 @@ contains
   BarutAliDiag.Hotspot in 'BarutAliDiag.Hotspot.pas',
   BarutAliDiag.Errors in 'BarutAliDiag.Errors.pas',
   BarutAliDiag.Heap in 'BarutAliDiag.Heap.pas',
+  BarutAliDiag.Alloc in 'BarutAliDiag.Alloc.pas',
   BarutAliDiag.Measure in 'BarutAliDiag.Measure.pas',
   BarutAliDiag.PcInfo in 'BarutAliDiag.PcInfo.pas',
   BarutAliDiag.Report in 'BarutAliDiag.Report.pas',

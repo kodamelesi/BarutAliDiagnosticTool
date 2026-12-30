@@ -29,6 +29,28 @@ var
   GAboutBmp24: TBitmap = nil;
   GAboutBmp48: TBitmap = nil;
 
+{ Paketin surumu (dproj'daki FileVersion); okunamazsa bos }
+function PluginVersion: string;
+var
+  FileName: array[0..MAX_PATH] of Char;
+  InfoSize, Dummy: DWORD;
+  Buffer: TBytes;
+  FixedInfo: PVSFixedFileInfo;
+  FixedLen: UINT;
+begin
+  Result := '';
+  GetModuleFileName(HInstance, FileName, MAX_PATH);
+  InfoSize := GetFileVersionInfoSize(FileName, Dummy);
+  if InfoSize = 0 then
+    Exit;
+  SetLength(Buffer, InfoSize);
+  if not GetFileVersionInfo(FileName, 0, InfoSize, Buffer) or
+     not VerQueryValue(Buffer, '\', Pointer(FixedInfo), FixedLen) then
+    Exit;
+  Result := Format(' %d.%d.%d', [HiWord(FixedInfo.dwFileVersionMS),
+    LoWord(FixedInfo.dwFileVersionMS), HiWord(FixedInfo.dwFileVersionLS)]);
+end;
+
 function LoadIconBmp(const AResName: string): TBitmap;
 begin
   Result := TBitmap.Create;
@@ -162,7 +184,7 @@ initialization
   if Assigned(SplashScreenServices) then
   begin
     GSplashBmp := LoadIconBmp('APP_SPLASH24');
-    SplashScreenServices.AddPluginBitmap(SPluginTitle,
+    SplashScreenServices.AddPluginBitmap(SPluginTitle + PluginVersion,
       TGraphicArray.Create(GSplashBmp));
   end;
 

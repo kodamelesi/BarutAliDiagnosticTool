@@ -109,6 +109,12 @@ When a `TADOConnection` connects, the agent adds a second event sink to the ADO 
 
 **HTTP requests**: call `DiagExecute(RESTRequest)` instead of `RESTRequest.Execute` (`DiagAgent.Rest`).
 
+**Who creates the objects**: add `DiagAgent.Alloc` to the `uses` list (after any other memory
+manager such as FastMM). In the Memory tab select a class and press **Who creates it?**, do
+the operation in the program, then press **Show creators**: the objects created since the
+watch started that are still alive are listed by the source line that created them. While
+no class is watched the unit has no measurable cost.
+
 **Node.js API running locally**: copy `agent/diag-agent.js` into the project:
 
 ```js
@@ -150,6 +156,7 @@ The panel must be open and the program must run under the debugger. No dependenc
 | `diag_errors` | Exceptions and their call stacks |
 | `diag_memory`, `diag_count_objects` | Object counts by class; starts a new count |
 | `diag_find_holders` | Searches who holds the objects of a class; the result is the `holders` part of the `diag_memory` reply |
+| `diag_find_creators` | Shows which lines create the living objects of a class: the first call starts the watch, the second reads it; the result is the `creators` part of the `diag_memory` reply |
 | `diag_measurements`, `diag_measure` | Measurements and their comparison; starts or stops a measurement |
 | `diag_clear`, `diag_report` | Clears the panel; saves the HTML report |
 
@@ -193,6 +200,7 @@ Translations live in `BarutAliDiag.Lang.pas`: the English texts are the keys, an
 | `agent/DiagAgent.UniDac` | Application side: UniDAC queries |
 | `agent/DiagAgent.FireDac` | Application side: FireDAC queries |
 | `agent/DiagAgent.Ado` | Application side: ADO (dbGo) queries |
+| `agent/DiagAgent.Alloc` | Application side: records the creation stacks of the watched class |
 | `agent/diag-agent.js` | Node.js API side: Prisma and mssql queries |
 
 ## Roadmap

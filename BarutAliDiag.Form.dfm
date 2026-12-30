@@ -610,6 +610,21 @@
           TabOrder = 2
           OnClick = btnHoldersClick
         end
+        object btnCreators: TButton
+          AlignWithMargins = True
+          Left = 336
+          Top = 3
+          Width = 130
+          Height = 26
+          Hint = 'Watches the objects of the selected class created from now on; the second press shows which lines created the ones still alive. The program must be built with the DiagAgent.Alloc unit'
+          Align = alLeft
+          Caption = 'Who creates it?'
+          Enabled = False
+          ParentShowHint = False
+          ShowHint = True
+          TabOrder = 3
+          OnClick = btnCreatorsClick
+        end
         object lblHeap: TLabel
           AlignWithMargins = True
           Left = 184
@@ -750,6 +765,68 @@
           TabOrder = 0
           ViewStyle = vsReport
           OnDblClick = lvHoldersDblClick
+        end
+      end
+      object splCreators: TSplitter
+        Left = 0
+        Top = 253
+        Width = 512
+        Height = 3
+        Cursor = crVSplit
+        Align = alBottom
+        Visible = False
+      end
+      object pnlCreators: TPanel
+        Left = 0
+        Top = 256
+        Width = 512
+        Height = 150
+        Align = alBottom
+        BevelOuter = bvNone
+        TabOrder = 3
+        Visible = False
+        object lblCreators: TLabel
+          AlignWithMargins = True
+          Left = 5
+          Top = 3
+          Width = 504
+          Height = 20
+          Margins.Left = 5
+          Align = alTop
+          AutoSize = False
+          EllipsisPosition = epEndEllipsis
+          ParentShowHint = False
+          ShowHint = True
+          Layout = tlCenter
+        end
+        object lvCreators: TListView
+          Left = 0
+          Top = 26
+          Width = 512
+          Height = 124
+          Hint = 'Only objects created after the watch started that are still alive. Double-click a row to open the code'
+          Align = alClient
+          Columns = <
+            item
+              Caption = 'Created at'
+              Width = 300
+            end
+            item
+              Alignment = taRightJustify
+              Caption = 'Objects'
+              Width = 60
+            end
+            item
+              Caption = 'Callers'
+              Width = 600
+            end>
+          ParentShowHint = False
+          ReadOnly = True
+          RowSelect = True
+          ShowHint = True
+          TabOrder = 0
+          ViewStyle = vsReport
+          OnDblClick = lvCreatorsDblClick
         end
       end
     end
