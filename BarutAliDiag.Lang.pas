@@ -453,6 +453,7 @@ begin
   Add(' No holder was found for %.0n objects: leaked, or only in a local variable.', ' %.0n nesneyi tutan bulunamadı: sızmış ya da yalnızca yerel bir değişkende.');
   Add(' Part of the memory could not be read; the list may be incomplete.', ' Belleğin bir kısmı okunamadı, liste eksik olabilir.');
   Add(' (mutual)', ' (karşılıklı)');
+  Add('Holders of %s objects', '%s nesnelerini tutanlar');
   Add(' The last %d rows are mutual: the object points to them too; most are its own parts and do not keep it alive.', ' Sondaki %d satır karşılıklı: nesne de onları gösteriyor; çoğu kendi parçasıdır, onu yaşatmaz.');
   Add('(another array or record block)', '(başka bir dizi veya kayıt bloğu)');
   Add('(global variable)', '(global değişken)');

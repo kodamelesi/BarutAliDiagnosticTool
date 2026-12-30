@@ -1716,6 +1716,13 @@ begin
   end;
 end;
 
+function HolderHow(const ARow: THolderRow): string;
+begin
+  Result := HolderViaText(ARow.Via);
+  if ARow.Mutual then
+    Result := Result + Tx(' (mutual)');
+end;
+
 function HoldersNote(const AHolders: THeapHolders): string;
 var
   Row: THolderRow;
@@ -1744,7 +1751,6 @@ procedure TBarutAliDiagToolForm.ShowHolders;
 var
   Row: THolderRow;
   Item: TListItem;
-  Via: string;
 begin
   if (FHolders.Name <> '') <> pnlHolders.Visible then
   begin
@@ -1764,10 +1770,7 @@ begin
         Break;
       Item := lvHolders.Items.Add;
       Item.Caption := Row.Name;
-      Via := HolderViaText(Row.Via);
-      if Row.Mutual then
-        Via := Via + Tx(' (mutual)');
-      Item.SubItems.Add(Via);
+      Item.SubItems.Add(HolderHow(Row));
       Item.SubItems.Add(Format('%.0n', [Row.Holders + 0.0]));
       Item.SubItems.Add(Format('%.0n', [Row.Refs + 0.0]));
       Item.SubItems.Add(Row.UnitName);
@@ -2599,6 +2602,16 @@ begin
       for i := 0 to Min(High(Rows), MAX_GROUPS - 1) do
         Rep.Row([Rows[i].Name, Rows[i].UnitName, IntToStr(Rows[i].Count),
           IntToStr((Rows[i].Bytes + 1023) div 1024)]);
+      Rep.EndTable;
+    end;
+    if (FHolders.Name <> '') and (FHolders.Error = '') and (FHolders.Rows <> nil) then
+    begin
+      Rep.Heading(Format(Tx('Holders of %s objects'), [FHolders.Name]), riHeap);
+      Rep.Paragraph(HoldersNote(FHolders));
+      Rep.BeginTable([Tx('Held by'), Tx('Unit'), Tx('How'), '#' + Tx('Holder objects'), '#' + Tx('Holds')], 0);
+      for i := 0 to Min(High(FHolders.Rows), MAX_GROUPS - 1) do
+        Rep.Row([FHolders.Rows[i].Name, FHolders.Rows[i].UnitName, HolderHow(FHolders.Rows[i]),
+          IntToStr(FHolders.Rows[i].Holders), IntToStr(FHolders.Rows[i].Refs)]);
       Rep.EndTable;
     end;
     WriteTimeline;
@@ -4498,9 +4511,11 @@ var
   procedure Memory;
   const
     HOLDER_VIA_JSON: array[THolderVia] of string = ('field', 'interface', 'list or array');
+    MAX_MUTUAL_NAMES = 60; // yalniz ad; satir sinirindan bagimsiz
   var
     Arr, Parts: TJSONArray;
     O, Holders: TJSONObject;
+    Real, Mutual: Integer;
     Rows: TArray<THeapRow>;
     R: THeapRow;
     H: THolderRow;
@@ -4555,8 +4570,14 @@ var
       Arr := TJSONArray.Create;
       Holders.AddPair('held_by', Arr);
       Parts := nil;
+      Real := 0;
+      Mutual := 0;
       for H in FHolders.Rows do
       begin
+        if H.Mutual then
+          Inc(Mutual)
+        else
+          Inc(Real);
         if H.Mutual then
         begin
           // nesnenin de gosterdikleri: cogu kendi parcasi
@@ -4565,7 +4586,7 @@ var
             Parts := TJSONArray.Create;
             Holders.AddPair('mutual_mostly_own_parts', Parts);
           end;
-          if Parts.Count < Limit then
+          if Parts.Count < MAX_MUTUAL_NAMES then
             Parts.Add(Format('%s (%d)', [H.Name, H.Holders]));
           Continue;
         end;
@@ -4580,6 +4601,9 @@ var
         O.AddPair('references', TJSONNumber.Create(H.Refs));
         Arr.Add(O);
       end;
+      // listeler kesilmis olabilir
+      Holders.AddPair('holder_rows', TJSONNumber.Create(Real));
+      Holders.AddPair('mutual_rows', TJSONNumber.Create(Mutual));
     end;
   end;
 

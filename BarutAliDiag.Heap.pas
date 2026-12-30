@@ -162,7 +162,9 @@ type
     Modullerin global degiskenleri de taranir. Yigindaki yerel degiskenler
     taranmaz. Aranan nesnenin kendi alanlarinda gosterdigi bir nesne onu
     tutuyorsa tutma "karsilikli" isaretlenir: bir formun bilesenleri gibi,
-    nesnenin kendi parcalari sahiplerini geri gosterir ama onu yasatmaz. Tarama tahminidir: birakilmis ama uzerine yazilmamis bir isaretci
+    nesnenin kendi parcalari sahiplerini geri gosterir ama onu yasatmaz.
+    Boyle bir parcanin gosterdigi nesneler de (parcanin parcalari) bir ara
+    geciste ayni kumeye eklenir. Tarama tahminidir: birakilmis ama uzerine yazilmamis bir isaretci
     de tutma gibi gorunur. }
   THeapHolderScan = class(THeapWalker)
   private type
@@ -182,6 +184,7 @@ type
     FHitRefs: Integer;                   // 3. geciste: bulunan dizilerin tuttuklari
     FOwned: TDictionary<UInt64, Boolean>; // aranan nesnelerin alanlarinin gosterdigi adresler
     FAbove: TDictionary<UInt64, Boolean>; // aranan nesnelerin sahipleri ve ebeveynleri
+    FParts: TList<UInt64>; // parcalarin gosterdigi adresler; ara geciste toplanir
     FOwnerAt, FParentAt: Cardinal; // TComponent.FOwner ve TControl.FParent'in yeri; 0: yok
     FEdges: TDictionary<Int64, Integer>; // tutan, yol -> FRows sirasi
     FRows: TList<THolderRow>;
@@ -195,6 +198,7 @@ type
     procedure Edge(AHolder: Integer; AMutual: Boolean; ADirect, AInterior: Integer);
     procedure NoteOwned(P: PByte; ALen: Cardinal);
     function Mutual(AAddress: UInt64): Boolean;
+    procedure NoteParts(P: PByte; ALen: Cardinal);
     procedure ScanOutside;
   protected
     procedure Block(AAddress: UInt64; P: PByte; ASize: Cardinal); override;
@@ -897,6 +901,7 @@ const
   HOLDER_BLOCK = -1;
   HOLDER_GLOBAL = -2;
   HOLDER_NONE = -3;
+  PASS_PARTS = 0; // 1. ve 2. gecis arasinda: parcalarin parcalari
   HOLDER_NAMES: array[1..3] of string = ('(another array or record block)',
     '(global variable)', '(array that nothing holds; may be a local variable)');
   CHUNK = 1024 * 1024;
@@ -914,6 +919,7 @@ begin
   FArrays.Free;
   FOwned.Free;
   FAbove.Free;
+  FParts.Free;
   FEdges.Free;
   FRows.Free;
 end;
@@ -1003,6 +1009,23 @@ begin
   end;
 end;
 
+procedure THeapHolderScan.NoteParts(P: PByte; ALen: Cardinal);
+const
+  MAX_PARTS = 4000000;
+var
+  Offset: Cardinal;
+  V: UInt64;
+begin
+  Offset := FPtr;
+  while (Offset + Cardinal(FPtr) <= ALen) and (FParts.Count < MAX_PARTS) do
+  begin
+    V := Ptr(P + Offset);
+    if (V > $10000) and (V and 3 = 0) and not InImage(V) then
+      FParts.Add(V);
+    Inc(Offset, FPtr);
+  end;
+end;
+
 { Aranan nesne de bu adresi gosteriyor mu? Sahibi ve ebeveyni nesnenin parcasi
   degil, onu tutanlardir; baska bir alandan gosterilseler de (TControl'un kok
   kontrolu gibi) sayilmazlar }
@@ -1077,6 +1100,23 @@ begin
   I := 0;
   FHitRefs := 0;
   k := ObjectOf(P);
+  if FPass = PASS_PARTS then
+  begin
+    { aranan nesnenin gosterdigi ve onu geri gosteren nesne onun parcasidir;
+      parcanin gosterdikleri de parca sayilir }
+    if (k >= 0) and Mutual(AAddress) then
+    begin
+      if (FItems.List[k].InstSize > 0) and (Cardinal(FItems.List[k].InstSize) < Len) then
+        Len := FItems.List[k].InstSize;
+      if Len > Cardinal(FPtr) then
+      begin
+        CountRefs(AAddress, P + FPtr, Len - Cardinal(FPtr), D, I);
+        if D + I > 0 then
+          NoteParts(P, Len);
+      end;
+    end;
+    Exit;
+  end;
   if k >= 0 then
   begin
     { nesnenin kendi alanlari; blogun artani eski veridir }
@@ -1190,6 +1230,7 @@ var
   procedure Search;
   var
     S: TSpan;
+    V: UInt64;
   begin
     FPass := 1;
     if not WalkPools or Terminated then
@@ -1198,6 +1239,11 @@ var
     if FTargets.Count = 0 then
       Exit;
     UseSpans(FTargets);
+    FPass := PASS_PARTS;
+    if not WalkPools or Terminated then
+      Exit;
+    for V in FParts do
+      FOwned.AddOrSetValue(V, True);
     FPass := 2;
     if not WalkPools or Terminated then
       Exit;
@@ -1227,6 +1273,7 @@ begin
     FArrays := TList<TSpan>.Create;
     FOwned := TDictionary<UInt64, Boolean>.Create;
     FAbove := TDictionary<UInt64, Boolean>.Create;
+    FParts := TList<UInt64>.Create;
     FEdges := TDictionary<Int64, Integer>.Create;
     FRows := TList<THolderRow>.Create;
     if Prepare then
