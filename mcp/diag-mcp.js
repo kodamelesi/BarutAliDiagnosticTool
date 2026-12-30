@@ -86,6 +86,9 @@ const TOOLS = [
     description: 'Starts or stops a measurement. Start it, let the user perform the operation in the program, stop it, then read diag_measurements.',
     properties: { action: { type: 'string', enum: ['start', 'stop'] }, ide },
     required: ['action'] },
+  { name: 'diag_profile', cmd: 'profile',
+    description: 'Where the time went during a measurement: a tree of the program\'s own source lines on the main thread, sampled every 10 ms while the measurement ran, with wall time and processor time per line (low processor time means the line was waiting). Works without a freeze. Run diag_measure start, let the user perform the operation, diag_measure stop, then read this until "resolving_lines" is false.',
+    properties: { measurement: { type: 'integer', description: 'Measurement number as diag_measurements lists it; the newest one when omitted.' }, ide } },
   { name: 'diag_count_objects', cmd: 'count_objects',
     description: 'Counts the objects in the memory of the monitored program by class. Takes a few seconds; read diag_memory until "counting" is false.',
     properties: { ide } },
@@ -168,7 +171,7 @@ async function handle(message) {
       send({ jsonrpc: '2.0', id, result: {
         protocolVersion: (params && params.protocolVersion) || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.3.0', icons: SERVER_ICONS },
+        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.4.0', icons: SERVER_ICONS },
         instructions: 'Reads the Diagnostic Tool panel of the Delphi IDE on this computer. The panel must be open and the program must run under the debugger. Start with diag_status. Lists return summaries; ask for one request, query or event by id to see its content.',
       } });
     } else if (method === 'ping') {

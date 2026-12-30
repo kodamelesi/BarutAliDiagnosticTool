@@ -583,6 +583,7 @@
     end
     object tsHeap: TTabSheet
       Caption = 'Memory'
+      OnResize = tsHeapResize
       object pnlHeap: TPanel
         Left = 0
         Top = 0
@@ -857,6 +858,7 @@
     end
     object tsMeasure: TTabSheet
       Caption = 'Measurements'
+      OnResize = tsMeasureResize
       object lvMeasure: TListView
         Left = 0
         Top = 0
@@ -986,6 +988,82 @@
         TabOrder = 1
         ViewStyle = vsReport
         OnCustomDrawItem = lvCompareCustomDrawItem
+      end
+      object splProfile: TSplitter
+        Left = 0
+        Top = 253
+        Width = 512
+        Height = 3
+        Cursor = crVSplit
+        Align = alBottom
+        Visible = False
+      end
+      object pnlProfile: TPanel
+        Left = 0
+        Top = 256
+        Width = 512
+        Height = 150
+        Align = alBottom
+        BevelOuter = bvNone
+        TabOrder = 2
+        Visible = False
+        object lblProfile: TLabel
+          AlignWithMargins = True
+          Left = 5
+          Top = 3
+          Width = 504
+          Height = 20
+          Margins.Left = 5
+          Align = alTop
+          AutoSize = False
+          EllipsisPosition = epEndEllipsis
+          ParentShowHint = False
+          ShowHint = True
+          Layout = tlCenter
+        end
+        object lvProfile: TListView
+          Left = 0
+          Top = 26
+          Width = 512
+          Height = 124
+          Hint = 'Time spent on the main thread during the measurement, line by line. CPU: the share of that time it was running; low means the line was waiting. Double-click opens the code'
+          Align = alClient
+          Columns = <
+            item
+              Alignment = taRightJustify
+              Caption = 'ms'
+              Width = 60
+            end
+            item
+              Alignment = taRightJustify
+              Caption = '%'
+              Width = 50
+            end
+            item
+              Alignment = taRightJustify
+              Caption = 'CPU %'
+              Width = 62
+            end
+            item
+              Caption = 'Location'
+              Width = 260
+            end
+            item
+              Caption = 'Routine'
+              Width = 220
+            end
+            item
+              Caption = 'Inside'
+              Width = 170
+            end>
+          ParentShowHint = False
+          ReadOnly = True
+          RowSelect = True
+          ShowHint = True
+          TabOrder = 0
+          ViewStyle = vsReport
+          OnDblClick = lvProfileDblClick
+        end
       end
     end
   end

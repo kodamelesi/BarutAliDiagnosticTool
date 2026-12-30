@@ -42,6 +42,7 @@ contains
   BarutAliDiag.Timeline in 'BarutAliDiag.Timeline.pas',
   BarutAliDiag.Stack in 'BarutAliDiag.Stack.pas',
   BarutAliDiag.Freeze in 'BarutAliDiag.Freeze.pas',
+  BarutAliDiag.Profile in 'BarutAliDiag.Profile.pas',
   BarutAliDiag.Hotspot in 'BarutAliDiag.Hotspot.pas',
   BarutAliDiag.Errors in 'BarutAliDiag.Errors.pas',
   BarutAliDiag.Heap in 'BarutAliDiag.Heap.pas',

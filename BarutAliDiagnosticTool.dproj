@@ -106,6 +106,7 @@
         <DCCReference Include="BarutAliDiag.Timeline.pas"/>
         <DCCReference Include="BarutAliDiag.Stack.pas"/>
         <DCCReference Include="BarutAliDiag.Freeze.pas"/>
+        <DCCReference Include="BarutAliDiag.Profile.pas"/>
         <DCCReference Include="BarutAliDiag.Hotspot.pas"/>
         <DCCReference Include="BarutAliDiag.Errors.pas"/>
         <DCCReference Include="BarutAliDiag.Heap.pas"/>

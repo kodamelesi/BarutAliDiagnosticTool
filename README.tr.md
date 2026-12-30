@@ -12,6 +12,7 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 - **Kaynak sayaçları**: GDI, USER, handle ve thread sayısı; yanında sürece bağlanıldığından beri artış. Artış sürüyorsa sızıntı işaretidir. GDI ve USER 8000'i geçince kırmızı olur (Windows sınırı 10000).
 - **Ölçüm**: "Ölçümü başlat", işlemi yap, "Ölçümü bitir". Aradaki süre, bellek, handle, GDI, USER, thread, HTTP isteği, sorgu sayısı, toplam sorgu süresi, hata ve donma farkı Ölçümler sekmesine yazılır; grafikte numaralı çizgiyle işaretlenir.
 - **Ölçüm karşılaştırma**: Yeni ölçüm bir öncekiyle kendiliğinden karşılaştırılır; başka ikisi için Ctrl ile seçin. Azalan değerler yeşil, artanlar turuncu görünür; %5'ten küçük farklar renklendirilmez. Ölçümler program yeniden başlasa da listede kalır, Delphi kapanınca silinir. Ölçümler birbirinin aynısı çıkmaz: karar vermeden önce aynı işlemi birkaç kez ölçün.
+- **Profil**: Ölçüm sürerken ana iş parçacığının çağrı yığını 10 ms'de bir okunur; donma olmasa da zamanın hangi satırlarda geçtiği görülür. Ölçüm bitince Ölçümler sekmesinde seçili ölçümün profili çıkar: programın kendi satırları, süreleri ve yüzdeleriyle ağaç halinde. "CPU %" sütunu sürenin ne kadarında çalıştığını gösterir; düşükse satır bir şeyi (ağ, disk, başka iş parçacığı) bekliyordur. Mesaj beklenen (boşta) süre ağaca girmez. Satırlar ölçüm bittikten birkaç saniye sonra gelir; toplamın %2'sinden kısa satırlar gösterilmez. Panel genişse profil listenin sağında, darsa altında durur.
 - **HTML rapor**: "Rapor..." düğmesi paneldeki kayıtları tek dosyaya yazar: özet, bilgisayar bilgileri, karşılaştırma, ölçümler, CPU, bellek ve kaynak sayacı (GDI, USER, handle, thread) grafikleri, donmalar ve kod satırları, hatalar, bellekteki sınıflar, istek çizelgesi (son 40 grup), istek ve sorguların toplamları, yavaş veya hatalı olanlar tek tek, olaylar. İstek ve yanıt gövdeleri, adres parametreleri ve sorgu değerleri rapora yazılmaz. Hata mesajları yazılır; dosyayı göndermeden önce onlara bakın. Raporda açık/koyu tema düğmesi, bölümler arasında gezdiren menü ve grafiklerde farenin üzerindeki anın değeri vardır. Bilgisayar bölümünde bilgisayar adı, Windows, işlemci, bellek, ekran kartı, ekranlar, disk ve Delphi sürümü yazar; Windows kullanıcı adı, IP ve seri numarası yazılmaz.
 - **Renk açıklaması**: Grafiklerin altındaki satır işaretlerin anlamını gösterir; fareyi üzerine getirince sınırlar da yazar.
 - **Grafik noktaları**: Yavaş veya tekrarlayan kayıtlar turuncu, hatalı HTTP ve SQL kayıtları ile exception'lar kırmızı noktayla grafikte görünür. Fareyi noktaya getirince kaydın özeti çıkar; aynı saniyedekiler tek noktada birleşir (`+2` gibi). Nokta, kaydın panele geldiği, yani isteğin bittiği andır.
@@ -163,6 +164,7 @@ Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; No
 | `diag_find_holders` | Bir sınıfın nesnelerini kimin tuttuğunu arar; sonuç `diag_memory` yanıtının `holders` bölümünde |
 | `diag_find_creators` | Bir sınıfın yaşayan nesnelerini hangi satırların oluşturduğunu gösterir: ilk çağrı izlemeyi başlatır, ikincisi okur; sonuç `diag_memory` yanıtının `creators` bölümünde |
 | `diag_measurements`, `diag_measure` | Ölçümler ve karşılaştırma; ölçümü başlatır/bitirir |
+| `diag_profile` | Bir ölçümün profili: ölçüm sürerken ana iş parçacığında zamanın geçtiği kod satırları, süre ve işlemci zamanıyla |
 | `diag_clear`, `diag_report` | Paneli temizler; HTML raporu kaydeder |
 
 Panel, `\.\pipe\BarutAliDiagToolQuery-<IDE PID>` adlı bir kanaldan yanıt verir; kanalı yalnız bu bilgisayarda aynı Windows kullanıcısı açabilir. Listeler özet döner; gövdeler yalnız tek kayıt istendiğinde gelir. Ajanın tanıdığı gizli değerler `***` olarak gelir, ama istek ve yanıtlardaki iş verisi asistana gider: gizli veriyle çalışırken bunu göz önünde bulundurun. İki Delphi'de panel açıksa program izleyen seçilir; ikisi de izliyorsa araca `ide` (IDE'nin PID'i) verilir.
@@ -175,6 +177,7 @@ Panel, `\.\pipe\BarutAliDiagToolQuery-<IDE PID>` adlı bir kanaldan yanıt verir
 | `BarutAliDiag.Freeze` | Programın yanıt verip vermediğini ölçen iş parçacığı |
 | `BarutAliDiag.Stack` | Ana iş parçacığının çağrı yığınını dışarıdan okur (32 ve 64 bit) |
 | `BarutAliDiag.Hotspot` | Okunan yığınları kod satırlarına çevirir, süreye göre ağaç yapar |
+| `BarutAliDiag.Profile` | Ölçüm sürerken ana iş parçacığının yığınını sabit aralıkla okur (profil) |
 | `BarutAliDiag.Heap` | Programın belleğindeki nesneleri dışarıdan sayar, sayımları karşılaştırır, bir sınıfın nesnelerini kimin tuttuğunu arar |
 | `BarutAliDiag.Alloc` | `DiagAgent.Alloc` biriminin kaydettiği oluşturulma yığınlarını okur, yaşayan nesneleri oluşturan satıra göre gruplar |
 | `BarutAliDiag.Measure` | Ölçüm değerleri ve iki ölçümün karşılaştırılması |

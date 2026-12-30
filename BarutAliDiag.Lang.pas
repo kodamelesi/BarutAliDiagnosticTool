@@ -474,6 +474,14 @@ begin
   Add(' %.0n allocations could not be recorded (area full).', ' %.0n ayırma kaydedilemedi (alan dolu).');
   Add(' The watch is over.', ' İzleme bitti.');
   Add('Creators of %s objects', '%s nesnelerini oluşturanlar');
+  Add('Profile of measurement %d: %.0n ms busy, %.0n ms idle, CPU %d%%.', 'Ölçüm %d profili: %.0n ms iş, %.0n ms boşta, CPU %%%d.');
+  Add(' Finding the lines…', ' Satırlar bulunuyor…');
+  Add(' The main thread could not be read.', ' Ana iş parçacığı okunamadı.');
+  Add(' The program was idle during the measurement.', ' Program ölçüm boyunca boştaydı.');
+  Add(' No source line of the program itself was found.', ' Programın kendi kaynak satırı bulunamadı.');
+  Add(' The sample limit was reached; the rest was not counted.', ' Örnek sınırı doldu; sonrası sayılmadı.');
+  Add('Measurement %d: lines that took the most time', 'Ölçüm %d: en çok süre alan satırlar');
+  Add('Time spent on the main thread during the measurement, line by line. CPU: the share of that time it was running; low means the line was waiting. Double-click opens the code', 'Ölçüm sırasında ana iş parçacığında geçen süre, satır satır. CPU: sürenin ne kadarında çalıştığı; düşükse satır bir şeyi bekliyordur. Çift tıklayınca kod açılır');
   Add('(another array or record block)', '(başka bir dizi veya kayıt bloğu)');
   Add('(global variable)', '(global değişken)');
   Add('(array that nothing holds; may be a local variable)', '(tutanı bulunamayan dizi; yerel değişken olabilir)');

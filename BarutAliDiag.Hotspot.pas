@@ -21,6 +21,7 @@ type
   THotLine = record
     Depth: Integer;
     Ms: Integer;
+    CpuMs: Integer; // islemci zamani; yalniz profilde
     FileName: string;
     Line: Integer;
     Routine: string;
@@ -51,6 +52,7 @@ type
     end;
     TNode = class
       Ms: Integer;
+      CpuMs: Integer;
       Place: TPlace;
       Children: TObjectList<TNode>;
       Inside: TDictionary<string, Integer>;
@@ -104,7 +106,10 @@ const
 { Bundan kisa satirlar gosterilmez }
 function MinMs(const AFreeze: TFreeze): Integer;
 begin
-  Result := Max(30, AFreeze.DurationMs div 20);
+  if AFreeze.Profile then
+    Result := Max(20, AFreeze.DurationMs div 50)
+  else
+    Result := Max(30, AFreeze.DurationMs div 20);
 end;
 
 function AddressOf(const ASample: TStackSample; AIndex: Integer): UInt64;
@@ -382,6 +387,7 @@ begin
     L := Default(THotLine);
     L.Depth := ADepth;
     L.Ms := N.Ms;
+    L.CpuMs := N.CpuMs;
     L.FileName := N.Place.FileName;
     L.Line := N.Place.Line;
     L.Routine := RoutineOf(N.Place);
@@ -503,6 +509,7 @@ begin
           Continue;
         N := N.Child(P);
         Inc(N.Ms, S.Ms);
+        Inc(N.CpuMs, S.CpuMs);
         Inner := i;
       end;
       if (N <> Root) and (Inner > 0) then

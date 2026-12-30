@@ -21,7 +21,7 @@ uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
   System.Generics.Collections, System.JSON, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, Vcl.Menus, DockForm, ToolsAPI,
-  BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
+  BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot, BarutAliDiag.Profile,
   BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Alloc, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
   BarutAliDiag.Json, BarutAliDiag.JsonView;
 
@@ -124,6 +124,15 @@ type
     EndTick: UInt64;
   end;
 
+  { Bir olcumun profili: olcum surerken ana is parcaciginda gecen sure, satir satir }
+  TProfileResult = record
+    Data: TProfileData; // Data.Freeze, satirlar bulunmaya baslaninca bosaltilir
+    Pending: Boolean;   // satirlar bulunuyor
+    Lines: THotLines;
+  end;
+
+  TDetailSizes = array[Boolean] of Integer; // [yanda]: bolumun son boyutu; 0: varsayilan
+
   TBarutAliDiagToolForm = class(TDockableForm)
     pnlHeader: TPanel;
     lblStatus: TLabel;
@@ -185,6 +194,10 @@ type
     lvCreators: TListView;
     tsMeasure: TTabSheet;
     lvMeasure: TListView;
+    splProfile: TSplitter;
+    pnlProfile: TPanel;
+    lblProfile: TLabel;
+    lvProfile: TListView;
     splCompare: TSplitter;
     lvCompare: TListView;
     procedure FormCreate(Sender: TObject);
@@ -208,6 +221,9 @@ type
     procedure pnlGraphsResize(Sender: TObject);
     procedure btnFoldClick(Sender: TObject);
     procedure pnlToolsResize(Sender: TObject);
+    procedure tsHeapResize(Sender: TObject);
+    procedure tsMeasureResize(Sender: TObject);
+    procedure lvProfileDblClick(Sender: TObject);
     procedure btnMarkClick(Sender: TObject);
     procedure btnPauseClick(Sender: TObject);
     procedure btnClearClick(Sender: TObject);
@@ -299,6 +315,11 @@ type
     FAlloc: TAllocWatch;         // ajanla paylasilan alan; nil: izleme yok
     FAllocVmt: UInt64;           // olusturulmasi izlenen sinif
     FCreators: TCreators;        // Name bos: yok
+    FHeapDetailSize: TDetailSizes;
+    FProfiler: TProfiler;        // olcum surerken calisir
+    FProfiles: TDictionary<Integer, TProfileResult>; // olcum numarasina gore
+    FProfileShown: Integer;      // listede gorunen profilin olcum numarasi; 0: yok
+    FProfileSize: TDetailSizes;
     FCreatorRecs: TArray<TAllocRecord>; // satirlari aranan kayitlar
     FCreatorAddrs: TArray<UInt64>;
     FCreatorNext: Integer;
@@ -309,6 +330,7 @@ type
     procedure ShowHolders;
     procedure SetFolded(AFolded: Boolean);
     procedure ShowHeapDetail(APanel: TPanel; ASplitter: TSplitter; AShow: Boolean);
+    procedure LayoutHeapDetail;
     procedure StartCreators(const ARow: THeapRow);
     procedure ReadCreators;
     procedure CheckCreators;
@@ -367,6 +389,14 @@ type
     procedure UpdateMeasureButton;
     function SelectedMeasures(out ABefore, AAfter: TMeasureResult): Boolean;
     procedure ShowCompare;
+    procedure FinishProfile(ANo: Integer; AProcessEnded: Boolean);
+    procedure SetProfileLines(ANo: Integer; const ALines: THotLines);
+    procedure ShowProfile;
+    procedure LayoutProfile;
+    function DetailSide(ASheet: TWinControl): Boolean;
+    procedure RememberDetail(APanel: TPanel; var ASizes: TDetailSizes);
+    procedure PlaceDetail(APanel: TPanel; ASplitter: TSplitter; ASide: Boolean;
+      const ASizes: TDetailSizes; ALimitDiv: Integer);
     function EventVisible(const AEntry: TEventEntry): Boolean;
     function BackendVisible(AEntry: TBackendEntry): Boolean;
     procedure ShowEvent(const AEntry: TEventEntry);
@@ -1026,6 +1056,7 @@ begin
   FStrip.AddCell('Thread', TAlphaColor($FFF0A050), 10);
   SetFolded(SavedFolded);
   FMeasures := TList<TMeasureResult>.Create;
+  FProfiles := TDictionary<Integer, TProfileResult>.Create;
   ShowCompare;
 
   FTimer := TTimer.Create(Self);
@@ -1094,6 +1125,7 @@ begin
   FTimer.Enabled := False;
   FFreezeTimer.Enabled := False;
   StopFreezeWatch;
+  FreeAndNil(FProfiler);
   StopCreators; // program izleme acik kalmasin
   FreeAndNil(FHeapJob);
   FreeAndNil(FHolderJob);
@@ -1108,6 +1140,7 @@ begin
   FreeAndNil(FSql);
   FreeAndNil(FSqlRepeats);
   FreeAndNil(FMeasures);
+  FreeAndNil(FProfiles);
   BarutAliDiagToolForm := nil;
 end;
 
@@ -1497,6 +1530,7 @@ begin
   lvErrors.Items.Clear;
   lvMeasure.Items.Clear;
   FMeasures.Clear;
+  FProfiles.Clear;
   ShowCompare;
   FEvents.Clear;
   FBackend.Clear;
@@ -1594,6 +1628,8 @@ begin
   FMeasure.FreezeMs := FFreezeMs;
   FCpuGraph.AddMark(FMeasure.No);
   FMemGraph.AddMark(FMeasure.No);
+  FreeAndNil(FProfiler);
+  FProfiler := TProfiler.Create(FSampler.Pid);
   UpdateMeasureButton;
 end;
 
@@ -1638,6 +1674,7 @@ begin
   else
     R.Values[mtCpu] := NaN;
   R.Values[mtPeakMemory] := FMeasure.PeakMB;
+  FinishProfile(R.No, AProcessEnded);
   FMeasures.Add(R);
 
   lvMeasure.ClearSelection;
@@ -1722,6 +1759,150 @@ begin
     if Show then
       splCompare.Top := lvCompare.Top - splCompare.Height;
   end;
+  ShowProfile;
+end;
+
+{ ---- Profil ---- }
+
+function ProfileNote(ANo: Integer; const AProfile: TProfileResult): string;
+begin
+  Result := Format(Tx('Profile of measurement %d: %.0n ms busy, %.0n ms idle, CPU %d%%.'), [ANo, AProfile.Data.ActiveMs + 0.0,
+    AProfile.Data.IdleMs + 0.0,
+    Min(100, AProfile.Data.CpuMs * 100 div Max(1, AProfile.Data.ActiveMs))]);
+  if AProfile.Pending then
+    Result := Result + Tx(' Finding the lines…')
+  else if AProfile.Lines = nil then
+    if AProfile.Data.NoThread then
+      Result := Result + Tx(' The main thread could not be read.')
+    else if AProfile.Data.ActiveMs < 20 then
+      Result := Result + Tx(' The program was idle during the measurement.')
+    else
+      Result := Result + Tx(' No source line of the program itself was found.');
+  if AProfile.Data.Truncated then
+    Result := Result + Tx(' The sample limit was reached; the rest was not counted.');
+end;
+
+{ Olcum biterken: ornekleyiciyi durdurur, satirlarin bulunmasini siraya koyar.
+  Surec bittiyse debugger adres ceviremez; o ana kadar cevrilenlerle yetinilir. }
+procedure TBarutAliDiagToolForm.FinishProfile(ANo: Integer; AProcessEnded: Boolean);
+var
+  P: TProfileResult;
+begin
+  if FProfiler = nil then
+    Exit;
+  P := Default(TProfileResult);
+  P.Data := FProfiler.Finish;
+  FreeAndNil(FProfiler);
+  if P.Data.Freeze.Samples <> nil then
+    if AProcessEnded then
+      P.Lines := FHotspots.Analyze(P.Data.Freeze)
+    else
+    begin
+      P.Pending := True;
+      FHotJobs.Add(THotJob.Create(P.Data.Freeze, -ANo)); // eksi: olay degil olcum
+    end;
+  P.Data.Freeze := Default(TFreeze); // ornekler artik yalniz iste durur
+  FProfiles.AddOrSetValue(ANo, P);
+end;
+
+procedure TBarutAliDiagToolForm.SetProfileLines(ANo: Integer; const ALines: THotLines);
+var
+  P: TProfileResult;
+begin
+  if not FProfiles.TryGetValue(ANo, P) then
+    Exit;
+  P.Lines := ALines;
+  P.Pending := False;
+  FProfiles[ANo] := P;
+  if FProfileShown = ANo then
+    ShowProfile;
+end;
+
+{ Secili olcumun (birden coksa en yenisinin) profilini gosterir }
+procedure TBarutAliDiagToolForm.ShowProfile;
+var
+  P: TProfileResult;
+  L: THotLine;
+  Item: TListItem;
+  i, No: Integer;
+  Show: Boolean;
+begin
+  if FProfiles = nil then
+    Exit;
+  No := 0;
+  for i := 0 to lvMeasure.Items.Count - 1 do
+    if lvMeasure.Items[i].Selected and (i < FMeasures.Count) then
+    begin
+      No := FMeasures[FMeasures.Count - 1 - i].No;
+      Break;
+    end;
+  if (No = 0) and (FMeasures.Count = 1) then
+    No := FMeasures[0].No; // tek olcum secilmeden de gorunsun
+  Show := (No <> 0) and FProfiles.TryGetValue(No, P);
+  FProfileShown := 0;
+  lvProfile.Items.BeginUpdate;
+  try
+    lvProfile.Items.Clear;
+    if Show then
+    begin
+      FProfileShown := No;
+      lblProfile.Caption := ProfileNote(No, P);
+      lblProfile.Hint := lblProfile.Caption;
+      for L in P.Lines do
+      begin
+        Item := lvProfile.Items.Add;
+        Item.Caption := IntToStr(L.Ms);
+        Item.SubItems.Add(Format('%%%d', [Min(100, L.Ms * 100 div Max(1, P.Data.ActiveMs))]));
+        Item.SubItems.Add(Format('%%%d', [Min(100, L.CpuMs * 100 div Max(1, L.Ms))]));
+        Item.SubItems.Add(StringOfChar(' ', L.Depth * 3) + L.Location);
+        Item.SubItems.Add(L.Routine);
+        Item.SubItems.Add(L.Inside);
+      end;
+    end;
+  finally
+    lvProfile.Items.EndUpdate;
+  end;
+  if pnlProfile.Visible <> Show then
+  begin
+    pnlProfile.Visible := Show;
+    splProfile.Visible := Show;
+  end;
+  LayoutProfile;
+end;
+
+procedure TBarutAliDiagToolForm.LayoutProfile;
+var
+  Side: Boolean;
+begin
+  Side := DetailSide(tsMeasure);
+  RememberDetail(pnlProfile, FProfileSize);
+  tsMeasure.DisableAlign;
+  try
+    PlaceDetail(pnlProfile, splProfile, Side, FProfileSize, IfThen(Side, 2, 3));
+    // dar sekmede uc liste ust uste gelir: karsilastirma da ucte biri gecmesin
+    if not Side and pnlProfile.Visible and lvCompare.Visible then
+      lvCompare.Height := Min(lvCompare.Height, Max(60, tsMeasure.ClientHeight div 3));
+  finally
+    tsMeasure.EnableAlign;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.tsMeasureResize(Sender: TObject);
+begin
+  if FProfiles <> nil then
+    LayoutProfile;
+end;
+
+procedure TBarutAliDiagToolForm.lvProfileDblClick(Sender: TObject);
+var
+  P: TProfileResult;
+  N: Integer;
+begin
+  if (lvProfile.Selected = nil) or not FProfiles.TryGetValue(FProfileShown, P) then
+    Exit;
+  N := lvProfile.Selected.Index;
+  if N < Length(P.Lines) then
+    OpenSource(P.Lines[N].FileName, P.Lines[N].Line);
 end;
 
 procedure TBarutAliDiagToolForm.lvMeasureSelectItem(Sender: TObject;
@@ -2004,9 +2185,9 @@ begin
     Result := Result + Tx(' (mutual)');
 end;
 
-{ Sinif listesinin altindaki bolumu gosterir ya da gizler. Tutanlar ve
+{ Sinif listesinin yanindaki bolumu gosterir ya da gizler. Tutanlar ve
   olusturanlar ayni yeri paylasir: ikisi birden acilirsa dar panelde sinif
-  listesine ve dugmelere yer kalmaz. Bolum sekmenin yarisini gecmez. }
+  listesine ve dugmelere yer kalmaz. }
 procedure TBarutAliDiagToolForm.ShowHeapDetail(APanel: TPanel; ASplitter: TSplitter;
   AShow: Boolean);
 var
@@ -2027,17 +2208,108 @@ begin
   begin
     Other.Visible := False;
     OtherSplitter.Visible := False;
-    if APanel.Height > APanel.Parent.ClientHeight div 2 then
-      APanel.Height := Max(60, APanel.Parent.ClientHeight div 2);
   end;
-  if AShow = APanel.Visible then
-    Exit;
-  APanel.Visible := AShow;
-  ASplitter.Visible := AShow;
-  if AShow then
-    ASplitter.Top := APanel.Top - ASplitter.Height;
+  if AShow <> APanel.Visible then
+  begin
+    APanel.Visible := AShow;
+    ASplitter.Visible := AShow;
+  end;
+  LayoutHeapDetail;
 end;
 
+{ Sekme genisse ayrinti bolumu listenin saginda, darsa altinda durur }
+function TBarutAliDiagToolForm.DetailSide(ASheet: TWinControl): Boolean;
+const
+  SIDE_MIN_WIDTH = 900; // 96 dpi
+begin
+  Result := ASheet.ClientWidth >= MulDiv(SIDE_MIN_WIDTH, Screen.PixelsPerInch, 96);
+end;
+
+{ Iki yerlesimin boyutu ayri hatirlanir }
+procedure TBarutAliDiagToolForm.RememberDetail(APanel: TPanel; var ASizes: TDetailSizes);
+begin
+  if not APanel.Visible then
+    Exit;
+  if APanel.Align = alRight then
+    ASizes[True] := APanel.Width
+  else
+    ASizes[False] := APanel.Height;
+end;
+
+{ Bolumu yana ya da alta yerlestirir; sekmenin 1 / ALimitDiv'ini gecmez.
+  Cagiran, sekmenin hizalamasini durdurmus olmalidir. }
+procedure TBarutAliDiagToolForm.PlaceDetail(APanel: TPanel; ASplitter: TSplitter;
+  ASide: Boolean; const ASizes: TDetailSizes; ALimitDiv: Integer);
+const
+  MIN_SIZE = 60;
+var
+  Sheet: TWinControl;
+  Size, Limit: Integer;
+begin
+  Sheet := APanel.Parent;
+  if ASide <> (APanel.Align = alRight) then
+  begin
+    Size := ASizes[ASide];
+    if ASide then
+    begin
+      if Size = 0 then
+        Size := Sheet.ClientWidth * 45 div 100;
+      APanel.Align := alRight;
+      APanel.Width := Size;
+      ASplitter.Align := alRight;
+      ASplitter.Width := 3;
+      ASplitter.Cursor := crHSplit;
+    end
+    else
+    begin
+      if Size = 0 then
+        Size := 150;
+      APanel.Align := alBottom;
+      APanel.Height := Size;
+      ASplitter.Align := alBottom;
+      ASplitter.Height := 3;
+      ASplitter.Cursor := crVSplit;
+    end;
+  end;
+  if not APanel.Visible then
+    Exit;
+  if ASide then
+  begin
+    Limit := Max(MIN_SIZE, Sheet.ClientWidth div ALimitDiv);
+    if APanel.Width > Limit then
+      APanel.Width := Limit;
+    APanel.Left := Sheet.ClientWidth - APanel.Width;
+    ASplitter.Left := APanel.Left - ASplitter.Width;
+  end
+  else
+  begin
+    Limit := Max(MIN_SIZE, Sheet.ClientHeight div ALimitDiv);
+    if APanel.Height > Limit then
+      APanel.Height := Limit;
+    APanel.Top := Sheet.ClientHeight - APanel.Height;
+    ASplitter.Top := APanel.Top - ASplitter.Height;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.LayoutHeapDetail;
+var
+  Side: Boolean;
+begin
+  Side := DetailSide(tsHeap);
+  RememberDetail(pnlHolders, FHeapDetailSize);
+  RememberDetail(pnlCreators, FHeapDetailSize);
+  tsHeap.DisableAlign;
+  try
+    PlaceDetail(pnlHolders, splHolders, Side, FHeapDetailSize, 2);
+    PlaceDetail(pnlCreators, splCreators, Side, FHeapDetailSize, 2);
+  finally
+    tsHeap.EnableAlign;
+  end;
+end;
+procedure TBarutAliDiagToolForm.tsHeapResize(Sender: TObject);
+begin
+  LayoutHeapDetail;
+end;
 function HoldersNote(const AHolders: THeapHolders): string;
 var
   Row: THolderRow;
@@ -2786,6 +3058,8 @@ var
 
 var
   R, Before, After: TMeasureResult;
+  Prof: TProfileResult;
+  ProfLine: THotLine;
   M: TMetric;
   Cells: TArray<string>;
   C: TCompareLine;
@@ -2842,6 +3116,21 @@ begin
         Rep.Row(Cells);
       end;
       Rep.EndTable;
+      for R in FMeasures do
+        if FProfiles.TryGetValue(R.No, Prof) and (Prof.Lines <> nil) then
+        begin
+          Rep.Heading(Format(Tx('Measurement %d: lines that took the most time'), [R.No]), riMeasure);
+          Rep.Paragraph(ProfileNote(R.No, Prof));
+          Rep.BeginTable([Tx('Location'), Tx('Routine'), Tx('Inside'), '=ms', '#%', '#CPU %'],
+            Prof.Data.ActiveMs);
+          for ProfLine in Prof.Lines do
+            Rep.Row([ProfLine.Location, ProfLine.Routine, ProfLine.Inside,
+              IntToStr(ProfLine.Ms),
+              IntToStr(Min(100, ProfLine.Ms * 100 div Max(1, Prof.Data.ActiveMs))),
+              IntToStr(Min(100, ProfLine.CpuMs * 100 div Max(1, ProfLine.Ms)))],
+              rsNormal, ProfLine.Depth);
+          Rep.EndTable;
+        end;
     end;
 
     if Length(FCpuGraph.Samples) > 1 then
@@ -4104,9 +4393,13 @@ begin
   while FHotJobs.Count > 0 do
   begin
     J := FHotJobs[0];
-    if not AAll and not FHotspots.Resolve(FSampler.Pid, J, 25) then
+    // profilde adres coktur; IDE'yi biraz daha uzun mesgul etmek toplam beklemeyi kisaltir
+    if not AAll and not FHotspots.Resolve(FSampler.Pid, J, IfThen(J.EventId < 0, 40, 25)) then
       Exit;
-    SetEventLines(J.EventId, FHotspots.Analyze(J.Freeze));
+    if J.EventId < 0 then
+      SetProfileLines(-J.EventId, FHotspots.Analyze(J.Freeze))
+    else
+      SetEventLines(J.EventId, FHotspots.Analyze(J.Freeze));
     FHotJobs.Delete(0);
     if not AAll then
       Exit;
@@ -5034,6 +5327,53 @@ var
     end;
   end;
 
+  procedure Profile;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    P: TProfileResult;
+    L: THotLine;
+    No, i: Integer;
+  begin
+    No := AQuery.GetValue<Integer>('measurement', 0);
+    if No = 0 then
+      for i := FMeasures.Count - 1 downto 0 do
+        if FProfiles.ContainsKey(FMeasures[i].No) then
+        begin
+          No := FMeasures[i].No;
+          Break;
+        end;
+    if not FProfiles.TryGetValue(No, P) then
+      raise Exception.Create('No profile. Run a measurement first (diag_measure start, the operation, diag_measure stop); the main thread is sampled while it runs.');
+    AReply.AddPair('measurement', TJSONNumber.Create(No));
+    AReply.AddPair('resolving_lines', TJSONBool.Create(P.Pending));
+    AReply.AddPair('sampled_ms', TJSONNumber.Create(P.Data.TotalMs));
+    AReply.AddPair('busy_ms', TJSONNumber.Create(P.Data.ActiveMs));
+    AReply.AddPair('idle_ms', TJSONNumber.Create(P.Data.IdleMs));
+    AReply.AddPair('cpu_ms', TJSONNumber.Create(P.Data.CpuMs));
+    AReply.AddPair('samples', TJSONNumber.Create(P.Data.Samples));
+    if P.Data.NoThread then
+      AReply.AddPair('main_thread_unreadable', TJSONBool.Create(True));
+    if P.Data.Truncated then
+      AReply.AddPair('sample_limit_reached', TJSONBool.Create(True));
+    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. Lines under 2% of busy_ms are left out. Sampled every 10 ms, so values are approximate.');
+    Arr := TJSONArray.Create;
+    AReply.AddPair('code_lines', Arr);
+    for L in P.Lines do
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('depth', TJSONNumber.Create(L.Depth));
+      O.AddPair('ms', TJSONNumber.Create(L.Ms));
+      O.AddPair('cpu_ms', TJSONNumber.Create(L.CpuMs));
+      O.AddPair('routine', L.Routine);
+      O.AddPair('file', L.FileName);
+      O.AddPair('line', TJSONNumber.Create(L.Line));
+      if L.Inside <> '' then
+        O.AddPair('inside', L.Inside);
+      Arr.Add(O);
+    end;
+  end;
+
   procedure Measure;
   var
     Action: string;
@@ -5178,6 +5518,8 @@ begin
     Measurements
   else if ACmd = 'measure' then
     Measure
+  else if ACmd = 'profile' then
+    Profile
   else if ACmd = 'count_objects' then
   begin
     NeedProcess;

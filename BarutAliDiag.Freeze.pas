@@ -26,6 +26,7 @@ type
     Stack: TArray<UInt64>;  // en icteki basta
     Starts: TArray<UInt64>; // yordamlarin ilk adresi; bilinmiyorsa 0
     Ms: Integer;
+    CpuMs: Integer;         // is parcaciginin bu surede harcadigi islemci zamani; yalniz profilde
   end;
 
   TFreeze = record
@@ -33,6 +34,7 @@ type
     EndTick: UInt64;
     CpuPercent: Integer; // ana is parcacigi, tek cekirdege gore; < 0: bilinmiyor
     Closed: Boolean;     // yanit gelmeden pencere kapandi
+    Profile: Boolean;    // donma degil, olcum sirasinda alinan profil; sure bosta gecmeyen zamandir
     Samples: TArray<TStackSample>;
     Modules: TModuleRanges;
     function DurationMs: Integer;
@@ -70,6 +72,10 @@ type
     { Donma sayilan en kisa sure (ms) }
     property Limit: Integer read FLimit write FLimit;
   end;
+
+{ Programin arayuz is parcacigi: uygulama penceresinin, yoksa gorunen ilk ust
+  pencerenin sahibi. Pencere yoksa 0 }
+function MainThreadIdOf(APid: Cardinal): Cardinal;
 
 implementation
 
@@ -115,6 +121,22 @@ begin
     (GetWindow(AWnd, GW_OWNER) = 0) and
     (lstrcmp(Name, 'ConsoleWindowClass') <> 0) then
     D.Other := AWnd;
+end;
+
+function MainThreadIdOf(APid: Cardinal): Cardinal;
+var
+  D: TFindData;
+begin
+  D.Pid := APid;
+  D.App := 0;
+  D.Other := 0;
+  EnumWindows(@EnumProc, LPARAM(@D));
+  if D.App <> 0 then
+    Result := GetWindowThreadProcessId(D.App, nil)
+  else if D.Other <> 0 then
+    Result := GetWindowThreadProcessId(D.Other, nil)
+  else
+    Result := 0;
 end;
 
 { TFreeze }
@@ -227,6 +249,7 @@ begin
   if S.Stack = nil then
     Exit;
   S.Ms := T - FLastSample;
+  S.CpuMs := 0;
   FLastSample := T;
   L := High(FSamples);
   Same := (L >= 0) and (Length(FSamples[L].Stack) = Length(S.Stack)) and
