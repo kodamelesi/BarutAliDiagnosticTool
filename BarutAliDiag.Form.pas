@@ -171,6 +171,11 @@ type
     btnHeapReset: TButton;
     lblHeap: TLabel;
     lvHeap: TListView;
+    btnHolders: TButton;
+    splHolders: TSplitter;
+    pnlHolders: TPanel;
+    lblHolders: TLabel;
+    lvHolders: TListView;
     tsMeasure: TTabSheet;
     lvMeasure: TListView;
     splCompare: TSplitter;
@@ -217,6 +222,10 @@ type
     procedure lvHeapCustomDrawItem(Sender: TCustomListView;
       Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure lvHeapDblClick(Sender: TObject);
+    procedure lvHeapSelectItem(Sender: TObject; Item: TListItem;
+      Selected: Boolean);
+    procedure btnHoldersClick(Sender: TObject);
+    procedure lvHoldersDblClick(Sender: TObject);
   private
     FSampler: TProcessSampler;
     FReportExe: string;         // son izlenen program
@@ -273,7 +282,11 @@ type
     FHeapCounts: TArray<THeapCount>;
     FHeapRows: TArray<THeapRow>;
     FHeapSort: Integer;         // tiklanan sutun; -1: surekli artanlar basta
+    FHolderJob: THeapHolderScan; // suren "kim tutuyor" aramasi
+    FHolders: THeapHolders;      // son aramanin sonucu; Name bos: yok
     procedure CheckHeap;
+    procedure CheckHolders;
+    procedure ShowHolders;
     procedure ClearHeap;
     procedure UpdateHeapButton;
     procedure ShowHeap;
@@ -1016,6 +1029,7 @@ begin
   FFreezeTimer.Enabled := False;
   StopFreezeWatch;
   FreeAndNil(FHeapJob);
+  FreeAndNil(FHolderJob);
   FreeAndNil(FFreezes);
   FreeAndNil(FCatcher);
   FreeAndNil(FHotJobs);
@@ -1638,6 +1652,8 @@ begin
 end;
 
 procedure TBarutAliDiagToolForm.UpdateHeapButton;
+var
+  R: THeapRow;
 begin
   btnHeap.Enabled := (FHeapJob = nil) and (FSampler.Pid <> 0);
   btnHeapReset.Enabled := FHeapCounts <> nil;
@@ -1645,11 +1661,121 @@ begin
     btnHeap.Caption := Tx('Counting...')
   else
     btnHeap.Caption := Tx('Count objects');
+  btnHolders.Enabled := (FHolderJob = nil) and (FSampler.Pid <> 0) and
+    HeapRowOf(lvHeap.Selected, R) and R.IsClass;
+  if FHolderJob <> nil then
+    btnHolders.Caption := Tx('Searching...')
+  else
+    btnHolders.Caption := Tx('Who holds it?');
+end;
+
+procedure TBarutAliDiagToolForm.lvHeapSelectItem(Sender: TObject; Item: TListItem;
+  Selected: Boolean);
+begin
+  UpdateHeapButton;
+end;
+
+{ Secili sinifin nesnelerini tutanlari arar }
+procedure TBarutAliDiagToolForm.btnHoldersClick(Sender: TObject);
+var
+  R: THeapRow;
+begin
+  if (FHolderJob <> nil) or (FSampler.Pid = 0) or
+     not HeapRowOf(lvHeap.Selected, R) or not R.IsClass then
+    Exit;
+  FHolderJob := THeapHolderScan.Create(FSampler.Pid, R.Vmt);
+  UpdateHeapButton;
+end;
+
+{ Biten aramayi gosterir }
+procedure TBarutAliDiagToolForm.CheckHolders;
+begin
+  if (FHolderJob = nil) or not FHolderJob.Finished then
+    Exit;
+  FHolders := FHolderJob.Result;
+  FreeAndNil(FHolderJob);
+  if FHolders.Name = '' then
+    FHolders.Name := '?'; // sonuc var; hatasi yazilir
+  ShowHolders;
+  UpdateHeapButton;
+end;
+
+function HolderViaText(AVia: THolderVia): string;
+begin
+  case AVia of
+    hvField: Result := Tx('field');
+    hvInterior: Result := Tx('interface');
+  else
+    Result := Tx('list / array');
+  end;
+end;
+
+function HoldersNote(const AHolders: THeapHolders): string;
+begin
+  if AHolders.Error <> '' then
+    Exit(AHolders.Error);
+  Result := Format(Tx('%s: %.0n objects.'), [AHolders.Name, AHolders.Instances + 0.0]);
+  if AHolders.Instances = 0 then
+    Result := Result + Tx(' No objects left.')
+  else if AHolders.Unheld = 0 then
+    Result := Result + Tx(' A holder was found for all of them.')
+  else
+    Result := Result + Format(Tx(' No holder was found for %.0n objects: leaked, or only in a local variable.'), [AHolders.Unheld + 0.0]);
+  if AHolders.Skipped > 0 then
+    Result := Result + Tx(' Part of the memory could not be read; the list may be incomplete.');
+end;
+
+procedure TBarutAliDiagToolForm.ShowHolders;
+var
+  Row: THolderRow;
+  Item: TListItem;
+begin
+  if (FHolders.Name <> '') <> pnlHolders.Visible then
+  begin
+    pnlHolders.Visible := FHolders.Name <> '';
+    splHolders.Visible := pnlHolders.Visible;
+    if pnlHolders.Visible then
+      splHolders.Top := pnlHolders.Top - splHolders.Height;
+  end;
+  lblHolders.Caption := HoldersNote(FHolders);
+  lblHolders.Hint := lblHolders.Caption;
+  lvHolders.Items.BeginUpdate;
+  try
+    lvHolders.Items.Clear;
+    for Row in FHolders.Rows do
+    begin
+      if lvHolders.Items.Count >= MAX_ROWS then
+        Break;
+      Item := lvHolders.Items.Add;
+      Item.Caption := Row.Name;
+      Item.SubItems.Add(HolderViaText(Row.Via));
+      Item.SubItems.Add(Format('%.0n', [Row.Holders + 0.0]));
+      Item.SubItems.Add(Format('%.0n', [Row.Refs + 0.0]));
+      Item.SubItems.Add(Row.UnitName);
+    end;
+  finally
+    lvHolders.Items.EndUpdate;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.lvHoldersDblClick(Sender: TObject);
+var
+  i: Integer;
+begin
+  if lvHolders.Selected = nil then
+    Exit;
+  i := lvHolders.Selected.Index;
+  if (i < Length(FHolders.Rows)) and FHolders.Rows[i].IsClass and
+     (FHolders.Rows[i].UnitName <> '') then
+    OpenClass(FHolders.Rows[i].UnitName, FHolders.Rows[i].Name);
 end;
 
 procedure TBarutAliDiagToolForm.ClearHeap;
 begin
   FreeAndNil(FHeapJob);
+  FreeAndNil(FHolderJob);
+  FHolders := Default(THeapHolders);
+  ShowHolders;
   FHeapCounts := nil;
   FHeapRows := nil;
   ShowHeap;
@@ -3475,6 +3601,7 @@ var
 begin
   CheckError;
   CheckHeap;
+  CheckHolders;
   if FFreeze = nil then
     Exit;
   T := GetTickCount64;
@@ -4350,11 +4477,14 @@ var
   end;
 
   procedure Memory;
+  const
+    HOLDER_VIA_JSON: array[THolderVia] of string = ('field', 'interface', 'list or array');
   var
     Arr: TJSONArray;
     O: TJSONObject;
     Rows: TArray<THeapRow>;
     R: THeapRow;
+    H: THolderRow;
   begin
     AReply.AddPair('counts', TJSONNumber.Create(Length(FHeapCounts)));
     AReply.AddPair('counting', TJSONBool.Create(FHeapJob <> nil));
@@ -4390,6 +4520,31 @@ var
         O.AddPair('rising_in_last_three_counts', TJSONBool.Create(True));
       O.AddPair('history', R.History);
       Arr.Add(O);
+    end;
+    // son "kim tutuyor" aramasi
+    if FHolders.Name <> '' then
+    begin
+      O := TJSONObject.Create;
+      AReply.AddPair('holders', O);
+      O.AddPair('class', FHolders.Name);
+      O.AddPair('note', HoldersNote(FHolders));
+      O.AddPair('instances', TJSONNumber.Create(FHolders.Instances));
+      O.AddPair('without_holder', TJSONNumber.Create(FHolders.Unheld));
+      Arr := TJSONArray.Create;
+      O.AddPair('held_by', Arr);
+      for H in FHolders.Rows do
+      begin
+        if Arr.Count >= Limit then
+          Break;
+        O := TJSONObject.Create;
+        O.AddPair('holder', H.Name);
+        if H.UnitName <> '' then
+          O.AddPair('unit', H.UnitName);
+        O.AddPair('through', HOLDER_VIA_JSON[H.Via]);
+        O.AddPair('holder_objects', TJSONNumber.Create(H.Holders));
+        O.AddPair('references', TJSONNumber.Create(H.Refs));
+        Arr.Add(O);
+      end;
     end;
   end;
 

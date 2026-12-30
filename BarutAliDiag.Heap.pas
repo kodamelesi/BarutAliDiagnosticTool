@@ -25,6 +25,7 @@ type
     UnitName: string;
     Count: Integer;
     Bytes: Int64;       // bloklarin toplam boyu
+    InstSize: Integer;  // sinifin nesne boyu
   end;
 
   THeapCount = record
@@ -40,6 +41,7 @@ type
   { Bir sinifin butun sayimlardaki durumu }
   THeapRow = record
     IsClass: Boolean;         // False: metin, dizi gibi bloklarin toplami
+    Vmt: UInt64;              // sinifin programdaki adresi
     Name: string;
     UnitName: string;
     Counts: TArray<Integer>;  // sayim sirasiyla
@@ -53,9 +55,37 @@ type
     function History: string;
   end;
 
-  { Sayim is parcacigi; bitince Result okunur }
-  THeapCounter = class(TThread)
-  private type
+  { Bir sinifin nesnelerini tutanlar }
+  THolderVia = (
+    hvField,      // nesnenin alani dogrudan gosteriyor
+    hvInterior,   // nesnenin icini gosteriyor: arayuz (interface) referansi
+    hvArray);     // arada bir dizi veya liste blogu var
+
+  THolderRow = record
+    IsClass: Boolean;   // False: global degisken, sahipsiz dizi gibi bir aciklama
+    Name: string;
+    UnitName: string;
+    Via: THolderVia;
+    Holders: Integer;   // tutan nesne sayisi
+    Refs: Integer;      // tuttuklari isaretci sayisi
+  end;
+
+  THeapHolders = record
+    Time: TDateTime;
+    Ms: Integer;
+    Name: string;       // aranan sinif
+    UnitName: string;
+    Instances: Integer; // bulunan nesne
+    Unheld: Integer;    // hicbir isaretci bulunamayan nesne
+    Rows: TArray<THolderRow>; // en cok tutan basta
+    Skipped: Integer;
+    Error: string;
+  end;
+
+  { Bellek yoneticisinin bloklarini dolasan ortak is parcacigi; her dolu blok
+    icin Block cagrilir }
+  THeapWalker = class(TThread)
+  protected type
     TPool = record
       Base: UInt64;
       Next: UInt64;
@@ -63,18 +93,25 @@ type
     TRange = record
       First, Last: UInt64;
     end;
-  private
+  protected
     FPid: Cardinal;
     FProcess: THandle;
     FTarget64: Boolean;
     FPtr: Integer;                       // isaretci boyu
     FPools: TList<TPool>;
     FImages: TList<TRange>;              // modullerin bellegi, adrese gore sirali
+    FGlobals: TList<TRange>;             // modullerin yazilabilir bolumleri
+    FLarge: TList<TRange>;               // buyuk bloklarin verisi
+    FLargeBytes: Int64;
+    FRingHeads: TList<UInt64>;           // halkalarin sonraki dugumleri; biri bastir
+    FOwn: TList<TRange>;                 // bellek yoneticisinin kendi degiskenleri
+    FTypeLow, FTypeHigh: UInt64;         // kucuk blok turleri tablosu
     FClasses: TDictionary<UInt64, Integer>; // VMT -> FItems sirasi; -1: VMT degil
     FItems: TList<TClassCount>;
     FBuffer: TBytes;
     FFeedBase, FFeedFirst: UInt64;       // o an bastan sona doldurulan havuz
-    FResult: THeapCount;
+    FError: string;
+    FSkipped: Integer;                   // okunamayan havuz
     function ReadMem(AAddress: UInt64; ABuffer: Pointer; ASize: NativeUInt): Boolean;
     function ReadPtr(AAddress: UInt64; out AValue: UInt64): Boolean;
     function ReadName(AAddress: UInt64): string;
@@ -84,18 +121,79 @@ type
     procedure Scan;
     procedure FindFeedPool;
     function ClassOf(AVmt: UInt64): Integer;
-    procedure Add(AIndex: Integer; ACount: Integer; ABytes: Int64); inline;
-    procedure CountBlock(P: PByte; ASize: Cardinal);
-    procedure CountSmallPool(P: PByte; AAddress: UInt64; ASize: Cardinal);
-    function CountPool(const APool: TPool): Boolean;
-  protected
-    procedure Execute; override;
+    function ObjectOf(P: PByte): Integer;
+    function IsString(P: PByte; ASize: Cardinal): Boolean;
+    procedure WalkSmallPool(P: PByte; AAddress: UInt64; ASize: Cardinal);
+    function WalkPool(const APool: TPool): Boolean;
+    { Programi acar, havuzlari bulur; False: FError dolu }
+    function Prepare: Boolean;
+    { Butun havuzlari dolasir; False: FError dolu }
+    function WalkPools: Boolean;
+    { AAddress: blogun verisinin programdaki adresi; P: okunan kopyasi;
+      ASize: basligiyla boyu }
+    procedure Block(AAddress: UInt64; P: PByte; ASize: Cardinal); virtual; abstract;
   public
     constructor Create(APid: Cardinal);
     destructor Destroy; override;
+  end;
+
+  { Sayim is parcacigi; bitince Result okunur }
+  THeapCounter = class(THeapWalker)
+  private
+    FResult: THeapCount;
+    procedure Add(AIndex: Integer; ACount: Integer; ABytes: Int64); inline;
+  protected
+    procedure Block(AAddress: UInt64; P: PByte; ASize: Cardinal); override;
+    procedure Execute; override;
+  public
     property Result: THeapCount read FResult;
   end;
 
+  { Bir sinifin nesnelerini kimin tuttugunu arar; bitince Result okunur.
+
+    Programa kod eklenmez: bloklar isaretci boyunda adimlarla taranir, degeri
+    aranan nesnelerden birinin adresi olan her alan bir "tutma" sayilir. Uc gecis:
+    1. aranan sinifin nesneleri toplanir
+    2. onlari gosteren alanlar aranir; alan bir nesnedeyse o nesnenin sinifi
+       tutandir, dizi veya liste blogundaysa blok not edilir
+    3. not edilen bloklari gosteren alanlar aranir (listenin sahibi)
+    Modullerin global degiskenleri de taranir. Yigindaki yerel degiskenler
+    taranmaz. Tarama tahminidir: birakilmis ama uzerine yazilmamis bir isaretci
+    de tutma gibi gorunur. }
+  THeapHolderScan = class(THeapWalker)
+  private type
+    TSpan = record
+      First, Last: UInt64;
+      Refs: Integer;      // dizi blogunda: icindeki tutma sayisi
+      Held: Boolean;
+    end;
+  private
+    FVmt: UInt64;
+    FInstSize: Cardinal;
+    FPass: Integer;
+    FTargets: TList<TSpan>;
+    FArrays: TList<TSpan>;
+    FSpans: TList<TSpan>;                // o gecisin aradigi: FTargets veya FArrays
+    FLow, FHigh: UInt64;
+    FHitRefs: Integer;                   // 3. geciste: bulunan dizilerin tuttuklari
+    FEdges: TDictionary<Int64, Integer>; // tutan, yol -> FRows sirasi
+    FRows: TList<THolderRow>;
+    FResult: THeapHolders;
+    procedure UseSpans(ASpans: TList<TSpan>);
+    function Find(AAddress: UInt64): Integer;
+    procedure CountRefs(ASelf: UInt64; P: PByte; ALen: Cardinal;
+      var ADirect, AInterior: Integer);
+    procedure AddEdge(AHolder: Integer; AVia: THolderVia; AHolders, ARefs: Integer);
+    procedure Edge(AHolder, ADirect, AInterior: Integer);
+    procedure ScanOutside;
+  protected
+    procedure Block(AAddress: UInt64; P: PByte; ASize: Cardinal); override;
+    procedure Execute; override;
+  public
+    constructor Create(APid: Cardinal; AVmt: UInt64);
+    destructor Destroy; override;
+    property Result: THeapHolders read FResult;
+  end;
 const
   { Sinif olmayan satirlar }
   HEAP_STRING = 0;
@@ -184,6 +282,7 @@ begin
         begin
           R := Default(THeapRow);
           R.IsClass := C.Vmt >= HEAP_KINDS;
+          R.Vmt := C.Vmt;
           R.Name := C.Name;
           R.UnitName := C.UnitName;
           SetLength(R.Counts, Length(ACounts));
@@ -218,26 +317,30 @@ begin
   end;
 end;
 
-{ THeapCounter }
+{ THeapWalker }
 
-constructor THeapCounter.Create(APid: Cardinal);
+constructor THeapWalker.Create(APid: Cardinal);
 begin
   inherited Create(False);
   FPid := APid;
 end;
 
-destructor THeapCounter.Destroy;
+destructor THeapWalker.Destroy;
 begin
   inherited; // is parcacigi biter, sonra alanlar birakilir
   FPools.Free;
   FImages.Free;
+  FGlobals.Free;
+  FLarge.Free;
+  FOwn.Free;
+  FRingHeads.Free;
   FClasses.Free;
   FItems.Free;
   if FProcess <> 0 then
     CloseHandle(FProcess);
 end;
 
-function THeapCounter.ReadMem(AAddress: UInt64; ABuffer: Pointer;
+function THeapWalker.ReadMem(AAddress: UInt64; ABuffer: Pointer;
   ASize: NativeUInt): Boolean;
 var
   N: NativeUInt;
@@ -246,13 +349,13 @@ begin
     Pointer(NativeUInt(AAddress)), ABuffer, ASize, N) and (N = ASize);
 end;
 
-function THeapCounter.ReadPtr(AAddress: UInt64; out AValue: UInt64): Boolean;
+function THeapWalker.ReadPtr(AAddress: UInt64; out AValue: UInt64): Boolean;
 begin
   AValue := 0;
   Result := ReadMem(AAddress, @AValue, FPtr);
 end;
 
-function THeapCounter.Ptr(P: PByte): UInt64;
+function THeapWalker.Ptr(P: PByte): UInt64;
 begin
   if FTarget64 then
     Result := PUInt64(P)^
@@ -261,7 +364,7 @@ begin
 end;
 
 { ShortString }
-function THeapCounter.ReadName(AAddress: UInt64): string;
+function THeapWalker.ReadName(AAddress: UInt64): string;
 var
   Len: Byte;
   B: TBytes;
@@ -278,7 +381,7 @@ begin
     end;
 end;
 
-function THeapCounter.InImage(AAddress: UInt64): Boolean;
+function THeapWalker.InImage(AAddress: UInt64): Boolean;
 var
   L, H, M: Integer;
 begin
@@ -297,7 +400,7 @@ begin
   Result := False;
 end;
 
-function THeapCounter.OpenTarget: Boolean;
+function THeapWalker.OpenTarget: Boolean;
 var
   Wow: BOOL;
 {$IFNDEF WIN64}
@@ -308,7 +411,7 @@ begin
   FProcess := OpenProcess(PROCESS_QUERY_INFORMATION or PROCESS_VM_READ, False, FPid);
   if FProcess = 0 then
   begin
-    FResult.Error := Tx('Could not open the program: ') + SysErrorMessage(GetLastError);
+    FError := Tx('Could not open the program: ') + SysErrorMessage(GetLastError);
     Exit;
   end;
   Wow := False;
@@ -320,7 +423,7 @@ begin
   IsWow64Process(GetCurrentProcess, SelfWow);
   if SelfWow and not Wow then
   begin
-    FResult.Error := Tx('The 32-bit IDE cannot read the memory of a 64-bit program; use the 64-bit IDE.');
+    FError := Tx('The 32-bit IDE cannot read the memory of a 64-bit program; use the 64-bit IDE.');
     Exit;
   end;
 {$ENDIF}
@@ -332,10 +435,10 @@ begin
 end;
 
 { Adres alanini dolasir: modulleri, orta havuzlari ve buyuk bloklari bulur }
-procedure THeapCounter.Scan;
+procedure THeapWalker.Scan;
 var
   Info: TMemoryBasicInformation;
-  A, Limit, Base, Size, BlockSize, V: UInt64;
+  A, Limit, Base, Size, BlockSize, User, V: UInt64;
   IsLarge: Boolean;
   R: TRange;
   P: TPool;
@@ -365,14 +468,14 @@ begin
       Continue;
     if Info.Type_9 = MEM_IMAGE then
     begin
+      R.First := Base;
+      R.Last := A - 1;
+      if (Info.Protect = PAGE_READWRITE) or (Info.Protect = PAGE_WRITECOPY) then
+        FGlobals.Add(R);
       if (FImages.Count > 0) and (FImages.List[FImages.Count - 1].Last + 1 = Base) then
         FImages.List[FImages.Count - 1].Last := A - 1
       else
-      begin
-        R.First := Base;
-        R.Last := A - 1;
         FImages.Add(R);
-      end;
       Continue;
     end;
     if (Info.Type_9 <> MEM_PRIVATE) or (Info.Protect <> PAGE_READWRITE) or
@@ -387,20 +490,32 @@ begin
     V := Ptr(@Header[3 * FPtr]); // ilk orta blogun veya buyuk blogun boyu ve bayraklari
     IsLarge := V and (FLAG_LARGE or FLAG_FREE or FLAG_MEDIUM) = FLAG_LARGE;
     BlockSize := V and not UInt64(15);
+    User := Ptr(@Header[2 * FPtr]);  // buyuk blokta: istenen boy
     if (Size = POOL_REGION) and not IsLarge then
     begin
       if Linked(P.Next, 0) and Linked(Ptr(@Header[0]), FPtr) then
+      begin
         FPools.Add(P);
+        FRingHeads.Add(P.Next);
+      end;
     end
     else if IsLarge and (BlockSize >= Size) and Linked(P.Next, 0) and
       Linked(Ptr(@Header[0]), FPtr) then
-      Add(HEAP_LARGE, 1, BlockSize);
+    begin
+      Inc(FLargeBytes, BlockSize);
+      R.First := Base + UInt64(4 * FPtr);
+      if (User = 0) or (User > Size - UInt64(4 * FPtr)) then
+        User := Size - UInt64(4 * FPtr);
+      R.Last := R.First + User - 1;
+      FLarge.Add(R);
+      FRingHeads.Add(P.Next);
+    end;
   end;
 end;
 
 { Yeni acilan havuz sondan basa doldurulur; on kismi henuz blok degildir. Ilk
   blogun yeri bellek yoneticisinin degiskenlerinde, halkanin basinin yanindadir. }
-procedure THeapCounter.FindFeedPool;
+procedure THeapWalker.FindFeedPool;
 const
   WINDOW = 256;
 var
@@ -445,7 +560,7 @@ begin
 end;
 
 { VMT ise sinifin sirasi, degilse -1 }
-function THeapCounter.ClassOf(AVmt: UInt64): Integer;
+function THeapWalker.ClassOf(AVmt: UInt64): Integer;
 var
   B: array[0..VMT_BYTES - 1] of Byte;
   Shift, Fixed: Integer;
@@ -477,6 +592,7 @@ begin
       C := Default(TClassCount);
       C.Vmt := AVmt;
       C.Name := ReadName(Field(56));   // vmtClassName
+      C.InstSize := Integer(Cardinal(Field(52))); // vmtInstanceSize
       Info := Field(72);               // vmtTypeInfo
       if (Info <> 0) and ReadMem(Info, @Kind, 2) and (Kind[0] = 7 {tkClass}) then
       begin
@@ -490,49 +606,38 @@ begin
   FClasses.Add(AVmt, Result);
 end;
 
-procedure THeapCounter.Add(AIndex, ACount: Integer; ABytes: Int64);
-begin
-  Inc(FItems.List[AIndex].Count, ACount);
-  Inc(FItems.List[AIndex].Bytes, ABytes);
-end;
-
-{ P: blogun verisi; ASize: basligiyla boyu }
-procedure THeapCounter.CountBlock(P: PByte; ASize: Cardinal);
+{ Blok bir nesneyse sinifinin sirasi, degilse -1 }
+function THeapWalker.ObjectOf(P: PByte): Integer;
 var
   V: UInt64;
+begin
+  Result := -1;
+  V := Ptr(P);
+  if (V > $10000) and InImage(V) then
+    Result := ClassOf(V);
+end;
+
+{ StrRec: codePage, elemSize (Word), refCnt, length (Integer); 64 bitte onunde
+  4 bayt bosluk }
+function THeapWalker.IsString(P: PByte; ASize: Cardinal): Boolean;
+var
   S: PByte;
   Elem, Len: Integer;
   Room: Int64;
-  k: Integer;
 begin
-  V := Ptr(P);
-  if (V > $10000) and InImage(V) then
-  begin
-    k := ClassOf(V);
-    if k >= 0 then
-    begin
-      Add(k, 1, ASize);
-      Exit;
-    end;
-  end;
-  { StrRec: codePage, elemSize (Word), refCnt, length (Integer); 64 bitte onunde
-    4 bayt bosluk }
   S := P;
   if FTarget64 then
     Inc(S, 4);
   Elem := PWord(S + 2)^;
   Len := PInteger(S + 8)^;
   Room := Int64(ASize) - FPtr - (S + 12 - P);
-  if ((Elem = 2) and (PWord(S)^ = 1200) or (Elem = 1) and (PWord(S)^ <> 0)) and
-     (PInteger(S + 4)^ > 0) and (Len > 0) and ((Int64(Len) + 1) * Elem <= Room) and
-     ((Elem = 2) and (PWord(S + 12 + Len * 2)^ = 0) or
-      (Elem = 1) and (S[12 + Len] = 0)) then
-    Add(HEAP_STRING, 1, ASize)
-  else
-    Add(HEAP_OTHER, 1, ASize);
+  Result := ((Elem = 2) and (PWord(S)^ = 1200) or (Elem = 1) and (PWord(S)^ <> 0)) and
+    (PInteger(S + 4)^ > 0) and (Len > 0) and ((Int64(Len) + 1) * Elem <= Room) and
+    ((Elem = 2) and (PWord(S + 12 + Len * 2)^ = 0) or
+     (Elem = 1) and (S[12 + Len] = 0));
 end;
 
-procedure THeapCounter.CountSmallPool(P: PByte; AAddress: UInt64; ASize: Cardinal);
+procedure THeapWalker.WalkSmallPool(P: PByte; AAddress: UInt64; ASize: Cardinal);
 var
   T: array[0..47] of Byte; // TSmallBlockType
   Size, Offset, Limit: Cardinal;
@@ -540,6 +645,10 @@ var
 begin
   if not ReadMem(Ptr(P), @T, 48) then
     Exit;
+  if (FTypeLow = 0) or (Ptr(P) < FTypeLow) then
+    FTypeLow := Ptr(P);
+  if Ptr(P) + 63 > FTypeHigh then
+    FTypeHigh := Ptr(P) + 63;
   Size := PWord(@T[2])^;
   if Size < 16 then
     Exit;
@@ -561,13 +670,13 @@ begin
   while Offset < Limit do
   begin
     if Ptr(P + Offset - FPtr) = AAddress then // bos blokta FLAG_FREE vardir
-      CountBlock(P + Offset, Size);
+      Block(AAddress + Offset, P + Offset, Size);
     Inc(Offset, Size);
   end;
 end;
 
 { False: program o sirada havuzu degistiriyordu }
-function THeapCounter.CountPool(const APool: TPool): Boolean;
+function THeapWalker.WalkPool(const APool: TPool): Boolean;
 var
   P: PByte;
   First, Offset, Size: Cardinal;
@@ -600,80 +709,474 @@ begin
     Size := Cardinal(H) and not Cardinal(15);
     if H and FLAG_FREE = 0 then
       if H and FLAG_SMALL_POOL <> 0 then
-        CountSmallPool(P + Offset, APool.Base + Offset, Size)
+        WalkSmallPool(P + Offset, APool.Base + Offset, Size)
       else
-        CountBlock(P + Offset, Size);
+        Block(APool.Base + Offset, P + Offset, Size);
     Inc(Offset, Size);
   end;
+end;
+
+function THeapWalker.Prepare: Boolean;
+const
+  OWN_WINDOW = 256;
+var
+  C: TClassCount;
+  R: TRange;
+  V: UInt64;
+  i: Integer;
+begin
+  Result := False;
+  if not OpenTarget then
+    Exit;
+  FPools := TList<TPool>.Create;
+  FImages := TList<TRange>.Create;
+  FGlobals := TList<TRange>.Create;
+  FLarge := TList<TRange>.Create;
+  FOwn := TList<TRange>.Create;
+  FRingHeads := TList<UInt64>.Create;
+  FClasses := TDictionary<UInt64, Integer>.Create;
+  FItems := TList<TClassCount>.Create;
+  for i := 0 to HEAP_KINDS - 1 do
+  begin
+    C := Default(TClassCount);
+    C.Vmt := i;
+    C.Name := Tx(KIND_NAMES[i]);
+    FItems.Add(C);
+  end;
+  Scan;
+  if FPools.Count = 0 then
+  begin
+    FError := Tx('Delphi''s memory manager was not found; the program may use a different memory manager.');
+    Exit;
+  end;
+  { Halkalarin basi bellek yoneticisinin degiskenleri arasindadir; cevresinde
+    son verilen bloklarin adresleri durur }
+  for V in FRingHeads do
+    if InImage(V) then
+    begin
+      R.First := V - OWN_WINDOW;
+      R.Last := V + OWN_WINDOW;
+      FOwn.Add(R);
+    end;
+  SetLength(FBuffer, POOL_REGION);
+  Result := True;
+end;
+
+function THeapWalker.WalkPools: Boolean;
+var
+  P: TPool;
+  Try_, Skipped: Integer;
+  Ok: Boolean;
+begin
+  Result := False;
+  Skipped := 0;
+  FFeedBase := 0;
+  for P in FPools do
+  begin
+    if Terminated then
+      Exit;
+    for Try_ := 1 to 4 do
+    begin
+      // doldurulan havuz dolasma sirasinda ilerler; yeri okumadan hemen once bulunur
+      if (Try_ > 1) or (FFeedBase = 0) or (P.Base = FFeedBase) then
+        FindFeedPool;
+      Ok := WalkPool(P);
+      if Ok then
+        Break;
+      Sleep(Try_);
+    end;
+    if not Ok then
+      Inc(Skipped);
+  end;
+  FSkipped := Max(FSkipped, Skipped);
+  if Skipped = FPools.Count then
+    FError := Tx('Could not read the program''s memory; the program may have closed.')
+  else
+    Result := True;
+end;
+
+{ THeapCounter }
+
+procedure THeapCounter.Add(AIndex, ACount: Integer; ABytes: Int64);
+begin
+  Inc(FItems.List[AIndex].Count, ACount);
+  Inc(FItems.List[AIndex].Bytes, ABytes);
+end;
+
+procedure THeapCounter.Block(AAddress: UInt64; P: PByte; ASize: Cardinal);
+var
+  k: Integer;
+begin
+  k := ObjectOf(P);
+  if k >= 0 then
+    Add(k, 1, ASize)
+  else if IsString(P, ASize) then
+    Add(HEAP_STRING, 1, ASize)
+  else
+    Add(HEAP_OTHER, 1, ASize);
 end;
 
 procedure THeapCounter.Execute;
 var
   Start: UInt64;
   C: TClassCount;
-  P: TPool;
-  i, Try_: Integer;
-  Ok: Boolean;
 begin
   NameThreadForDebugging('DiagTool heap');
   Start := GetTickCount64;
   FResult.Time := Now;
   try
-    if not OpenTarget then
-      Exit;
-    FPools := TList<TPool>.Create;
-    FImages := TList<TRange>.Create;
-    FClasses := TDictionary<UInt64, Integer>.Create;
-    FItems := TList<TClassCount>.Create;
-    for i := 0 to HEAP_KINDS - 1 do
+    if Prepare and WalkPools then
     begin
-      C := Default(TClassCount);
-      C.Vmt := i;
-      C.Name := Tx(KIND_NAMES[i]);
-      FItems.Add(C);
+      Add(HEAP_LARGE, FLarge.Count, FLargeBytes);
+      FResult.Classes := nil;
+      for C in FItems do
+        if C.Count > 0 then
+        begin
+          FResult.Classes := FResult.Classes + [C];
+          Inc(FResult.Bytes, C.Bytes);
+          if C.Vmt >= HEAP_KINDS then
+            Inc(FResult.Objects, C.Count);
+        end;
     end;
-    Scan;
-    if FPools.Count = 0 then
-    begin
-      FResult.Error := Tx('Delphi''s memory manager was not found; the program may use a different memory manager.');
-      Exit;
-    end;
-    SetLength(FBuffer, POOL_REGION);
-    for P in FPools do
-    begin
-      if Terminated then
-        Exit;
-      for Try_ := 1 to 4 do
-      begin
-        // doldurulan havuz sayim sirasinda ilerler; yeri okumadan hemen once bulunur
-        if (Try_ > 1) or (FFeedBase = 0) or (P.Base = FFeedBase) then
-          FindFeedPool;
-        Ok := CountPool(P);
-        if Ok then
-          Break;
-        Sleep(Try_);
-      end;
-      if not Ok then
-        Inc(FResult.Skipped);
-    end;
-    if FResult.Skipped = FPools.Count then
-    begin
-      FResult.Error := Tx('Could not read the program''s memory; the program may have closed.');
-      Exit;
-    end;
-    FResult.Classes := nil;
-    for C in FItems do
-      if C.Count > 0 then
-      begin
-        FResult.Classes := FResult.Classes + [C];
-        Inc(FResult.Bytes, C.Bytes);
-        if C.Vmt >= HEAP_KINDS then
-          Inc(FResult.Objects, C.Count);
-      end;
   except
     on E: Exception do
-      FResult.Error := E.ClassName + ': ' + E.Message;
+      FError := E.ClassName + ': ' + E.Message;
   end;
+  FResult.Error := FError;
+  FResult.Skipped := FSkipped;
+  FResult.Ms := GetTickCount64 - Start;
+end;
+
+{ THeapHolderScan }
+
+const
+  { Sinif olmayan tutanlar }
+  HOLDER_BLOCK = -1;
+  HOLDER_GLOBAL = -2;
+  HOLDER_NONE = -3;
+  HOLDER_NAMES: array[1..3] of string = ('(another array or record block)',
+    '(global variable)', '(array that nothing holds; may be a local variable)');
+  CHUNK = 1024 * 1024;
+
+constructor THeapHolderScan.Create(APid: Cardinal; AVmt: UInt64);
+begin
+  FVmt := AVmt;
+  inherited Create(APid);
+end;
+
+destructor THeapHolderScan.Destroy;
+begin
+  inherited;
+  FTargets.Free;
+  FArrays.Free;
+  FEdges.Free;
+  FRows.Free;
+end;
+
+{ Aranacak araliklar: adrese gore siralanir }
+procedure THeapHolderScan.UseSpans(ASpans: TList<TSpan>);
+begin
+  ASpans.Sort(TComparer<TSpan>.Construct(
+    function(const A, B: TSpan): Integer
+    begin
+      if A.First < B.First then
+        Result := -1
+      else
+        Result := Ord(A.First > B.First);
+    end));
+  FSpans := ASpans;
+  FLow := ASpans.List[0].First;
+  FHigh := ASpans.List[ASpans.Count - 1].Last;
+end;
+
+{ Adresi iceren araligin sirasi, yoksa -1 }
+function THeapHolderScan.Find(AAddress: UInt64): Integer;
+var
+  L, H, M: Integer;
+begin
+  L := 0;
+  H := FSpans.Count - 1;
+  while L <= H do
+  begin
+    M := (L + H) div 2;
+    if AAddress < FSpans.List[M].First then
+      H := M - 1
+    else if AAddress > FSpans.List[M].Last then
+      L := M + 1
+    else
+      Exit(M);
+  end;
+  Result := -1;
+end;
+
+{ P'deki ALen bayt icinde aranan araliklari gosteren isaretcileri sayar.
+  ASelf: taranan blogun adresi; blok kendini tutmaz }
+procedure THeapHolderScan.CountRefs(ASelf: UInt64; P: PByte; ALen: Cardinal;
+  var ADirect, AInterior: Integer);
+var
+  Offset: Cardinal;
+  V: UInt64;
+  t: Integer;
+begin
+  Offset := 0;
+  while Offset + Cardinal(FPtr) <= ALen do
+  begin
+    V := Ptr(P + Offset);
+    Inc(Offset, FPtr);
+    if (V < FLow) or (V > FHigh) or (V and 3 <> 0) then
+      Continue;
+    t := Find(V);
+    if (t < 0) or (FSpans.List[t].First = ASelf) then
+      Continue;
+    FSpans.List[t].Held := True;
+    if V = FSpans.List[t].First then
+      Inc(ADirect)
+    else
+      Inc(AInterior);
+    Inc(FHitRefs, FSpans.List[t].Refs);
+  end;
+end;
+
+procedure THeapHolderScan.AddEdge(AHolder: Integer; AVia: THolderVia;
+  AHolders, ARefs: Integer);
+var
+  Key: Int64;
+  k: Integer;
+  R: THolderRow;
+begin
+  Key := (Int64(AHolder) + 16) * 4 + Ord(AVia);
+  if not FEdges.TryGetValue(Key, k) then
+  begin
+    R := Default(THolderRow);
+    R.Via := AVia;
+    R.IsClass := AHolder >= 0;
+    if R.IsClass then
+    begin
+      R.Name := FItems.List[AHolder].Name;
+      R.UnitName := FItems.List[AHolder].UnitName;
+    end
+    else
+      R.Name := Tx(HOLDER_NAMES[-AHolder]);
+    k := FRows.Add(R);
+    FEdges.Add(Key, k);
+  end;
+  Inc(FRows.List[k].Holders, AHolders);
+  Inc(FRows.List[k].Refs, ARefs);
+end;
+
+{ Bir blogun taramasi bitti: buldugu tutmalari kaydeder }
+procedure THeapHolderScan.Edge(AHolder, ADirect, AInterior: Integer);
+begin
+  if FPass = 2 then
+  begin
+    if ADirect > 0 then
+      AddEdge(AHolder, hvField, 1, ADirect);
+    if AInterior > 0 then
+      AddEdge(AHolder, hvInterior, 1, AInterior);
+  end
+  else if ADirect + AInterior > 0 then
+    AddEdge(AHolder, hvArray, 1, FHitRefs);
+end;
+
+procedure THeapHolderScan.Block(AAddress: UInt64; P: PByte; ASize: Cardinal);
+var
+  S: TSpan;
+  Len: Cardinal;
+  k, D, I: Integer;
+begin
+  Len := ASize - Cardinal(FPtr);
+  if FPass = 1 then
+  begin
+    if Ptr(P) = FVmt then
+    begin
+      S := Default(TSpan);
+      S.First := AAddress;
+      S.Last := AAddress + Min(Len, FInstSize) - 1;
+      FTargets.Add(S);
+    end;
+    Exit;
+  end;
+  D := 0;
+  I := 0;
+  FHitRefs := 0;
+  k := ObjectOf(P);
+  if k >= 0 then
+  begin
+    { nesnenin kendi alanlari; blogun artani eski veridir }
+    if (FItems.List[k].InstSize > 0) and (Cardinal(FItems.List[k].InstSize) < Len) then
+      Len := FItems.List[k].InstSize;
+    if Len > Cardinal(FPtr) then
+      CountRefs(AAddress, P + FPtr, Len - Cardinal(FPtr), D, I);
+    Edge(k, D, I);
+  end
+  else if not IsString(P, ASize) then
+  begin
+    CountRefs(AAddress, P, Len, D, I);
+    if FPass = 3 then
+      Edge(HOLDER_BLOCK, D, I)
+    else if D + I > 0 then
+    begin
+      S := Default(TSpan);
+      S.First := AAddress;
+      S.Last := AAddress + Len - 1;
+      S.Refs := D + I;
+      FArrays.Add(S);
+    end;
+  end;
+end;
+
+{ Havuzlarin disindakiler: buyuk bloklar (buyuk diziler) ve global degiskenler }
+procedure THeapHolderScan.ScanOutside;
+var
+  R: TRange;
+  S: TSpan;
+  D, I: Integer;
+
+  { AFirst adresinden okunan AN baytta ARange'e dusen kismi sifirlar }
+  procedure Blank(const ARange: TRange; AFirst, AN: UInt64);
+  var
+    L, H: UInt64;
+  begin
+    L := Max(ARange.First, AFirst);
+    H := Min(ARange.Last, AFirst + AN - 1);
+    if L <= H then
+      FillChar(FBuffer[L - AFirst], H - L + 1, 0);
+  end;
+
+  { AGlobal: bellek yoneticisinin kendi degiskenleri tutan sayilmaz }
+  procedure ScanRange(const ARange: TRange; AGlobal: Boolean);
+  var
+    A, N: UInt64;
+    Own: TRange;
+  begin
+    D := 0;
+    I := 0;
+    FHitRefs := 0;
+    A := ARange.First;
+    while (A <= ARange.Last) and not Terminated do
+    begin
+      N := Min(UInt64(CHUNK), ARange.Last - A + 1);
+      if ReadMem(A, @FBuffer[0], N) then
+      begin
+        if AGlobal then
+        begin
+          for Own in FOwn do
+            Blank(Own, A, N);
+          Own.First := FTypeLow;
+          Own.Last := FTypeHigh;
+          Blank(Own, A, N);
+        end;
+        CountRefs(ARange.First, @FBuffer[0], N, D, I);
+      end;
+      Inc(A, N);
+    end;
+  end;
+
+begin
+  for R in FLarge do
+  begin
+    ScanRange(R, False);
+    if FPass = 3 then
+      Edge(HOLDER_BLOCK, D, I)
+    else if D + I > 0 then
+    begin
+      S := Default(TSpan);
+      S.First := R.First;
+      S.Last := R.Last;
+      S.Refs := D + I;
+      FArrays.Add(S);
+    end;
+  end;
+  for R in FGlobals do
+  begin
+    ScanRange(R, True);
+    if FPass = 3 then
+    begin
+      if D + I > 0 then
+        AddEdge(HOLDER_GLOBAL, hvArray, D + I, FHitRefs);
+    end
+    else
+    begin
+      if D > 0 then
+        AddEdge(HOLDER_GLOBAL, hvField, D, D);
+      if I > 0 then
+        AddEdge(HOLDER_GLOBAL, hvInterior, I, I);
+    end;
+  end;
+end;
+
+procedure THeapHolderScan.Execute;
+var
+  Start: UInt64;
+  k: Integer;
+
+  procedure Search;
+  var
+    S: TSpan;
+  begin
+    FPass := 1;
+    if not WalkPools or Terminated then
+      Exit;
+    FResult.Instances := FTargets.Count;
+    if FTargets.Count = 0 then
+      Exit;
+    UseSpans(FTargets);
+    FPass := 2;
+    if not WalkPools or Terminated then
+      Exit;
+    ScanOutside;
+    if (FArrays.Count > 0) and not Terminated then
+    begin
+      UseSpans(FArrays);
+      FPass := 3;
+      if not WalkPools or Terminated then
+        Exit;
+      ScanOutside;
+      for S in FArrays do
+        if not S.Held then
+          AddEdge(HOLDER_NONE, hvArray, 1, S.Refs);
+    end;
+    for S in FTargets do
+      if not S.Held then
+        Inc(FResult.Unheld);
+  end;
+
+begin
+  NameThreadForDebugging('DiagTool holders');
+  Start := GetTickCount64;
+  FResult.Time := Now;
+  try
+    FTargets := TList<TSpan>.Create;
+    FArrays := TList<TSpan>.Create;
+    FEdges := TDictionary<Int64, Integer>.Create;
+    FRows := TList<THolderRow>.Create;
+    if Prepare then
+    begin
+      k := ClassOf(FVmt);
+      if k < 0 then
+        FError := Tx('Class not found; the program may have restarted.')
+      else
+      begin
+        FResult.Name := FItems.List[k].Name;
+        FResult.UnitName := FItems.List[k].UnitName;
+        FInstSize := Max(FItems.List[k].InstSize, FPtr);
+        Search;
+        FRows.Sort(TComparer<THolderRow>.Construct(
+          function(const A, B: THolderRow): Integer
+          begin
+            Result := CompareValue(B.Refs, A.Refs);
+            if Result = 0 then
+              Result := CompareText(A.Name, B.Name);
+          end));
+        FResult.Rows := FRows.ToArray;
+      end;
+    end;
+  except
+    on E: Exception do
+      FError := E.ClassName + ': ' + E.Message;
+  end;
+  FResult.Error := FError;
+  FResult.Skipped := FSkipped;
   FResult.Ms := GetTickCount64 - Start;
 end;
 

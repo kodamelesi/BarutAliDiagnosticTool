@@ -595,6 +595,21 @@
           TabOrder = 1
           OnClick = btnHeapResetClick
         end
+        object btnHolders: TButton
+          AlignWithMargins = True
+          Left = 226
+          Top = 3
+          Width = 104
+          Height = 26
+          Hint = 'Finds which classes hold the objects of the selected class; the program keeps running'
+          Align = alLeft
+          Caption = 'Who holds it?'
+          Enabled = False
+          ParentShowHint = False
+          ShowHint = True
+          TabOrder = 2
+          OnClick = btnHoldersClick
+        end
         object lblHeap: TLabel
           AlignWithMargins = True
           Left = 184
@@ -664,6 +679,78 @@
         OnColumnClick = lvHeapColumnClick
         OnCustomDrawItem = lvHeapCustomDrawItem
         OnDblClick = lvHeapDblClick
+        OnSelectItem = lvHeapSelectItem
+      end
+      object splHolders: TSplitter
+        Left = 0
+        Top = 100
+        Width = 512
+        Height = 3
+        Cursor = crVSplit
+        Align = alBottom
+        Visible = False
+      end
+      object pnlHolders: TPanel
+        Left = 0
+        Top = 103
+        Width = 512
+        Height = 150
+        Align = alBottom
+        BevelOuter = bvNone
+        TabOrder = 2
+        Visible = False
+        object lblHolders: TLabel
+          AlignWithMargins = True
+          Left = 5
+          Top = 3
+          Width = 504
+          Height = 20
+          Margins.Left = 5
+          Align = alTop
+          AutoSize = False
+          EllipsisPosition = epEndEllipsis
+          ParentShowHint = False
+          ShowHint = True
+          Layout = tlCenter
+        end
+        object lvHolders: TListView
+          Left = 0
+          Top = 26
+          Width = 512
+          Height = 124
+          Hint = 'The search is an estimate: a pointer that was released but not overwritten also looks like a hold. Double-click a class to open its code'
+          Align = alClient
+          Columns = <
+            item
+              Caption = 'Held by'
+              Width = 240
+            end
+            item
+              Caption = 'How'
+              Width = 90
+            end
+            item
+              Alignment = taRightJustify
+              Caption = 'Holder objects'
+              Width = 90
+            end
+            item
+              Alignment = taRightJustify
+              Caption = 'Holds'
+              Width = 70
+            end
+            item
+              Caption = 'Unit'
+              Width = 170
+            end>
+          ParentShowHint = False
+          ReadOnly = True
+          RowSelect = True
+          ShowHint = True
+          TabOrder = 0
+          ViewStyle = vsReport
+          OnDblClick = lvHoldersDblClick
+        end
       end
     end
     object tsMeasure: TTabSheet
