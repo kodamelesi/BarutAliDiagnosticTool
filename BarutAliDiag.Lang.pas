@@ -344,6 +344,8 @@ begin
     'İstek ve yanıtı açılıp kapanan düğümlerle gösterir; kopyalamak için satıra sağ tıklayın');
   Add('... (truncated)', '... (kırpıldı)');
   Add('first %s (truncated)', 'ilk %s (kırpıldı)');
+  Add('... (truncated, %.0n characters in all)', '... (kırpıldı, tamamı %.0n karakter)');
+  Add('first %s (truncated, %.0n characters in all)', 'ilk %s (kırpıldı, tamamı %.0n karakter)');
   Add('at least %d entries', 'en az %d kayıt');
   Add('Cookie', 'Çerez');
   Add('Parameter', 'Parametre');

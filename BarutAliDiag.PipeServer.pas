@@ -20,6 +20,7 @@ type
   private
     FThread: TThread;     // ortak ad
     FOwnThread: TThread;  // izlenen surece ozel ad
+    FQueryThread: TThread; // sorgu kanali
     FOwnPid: Cardinal;
     FOnLine: TProc<string>;
   public
@@ -30,6 +31,10 @@ type
     { Izlenen surecin ajani icin ayri bir pipe acar: <ad>-<PID>. Iki IDE acikken
       her programin kayitlari kendisini debug eden IDE'ye gelir. 0: kapat. }
     procedure Watch(APid: Cardinal);
+    { Sorgu kanalini acar: <ad>Query-<bu IDE'nin PID'i>. Istemci (MCP sunucusu)
+      her satirda bir JSON soru yollar, AOnRequest'in dondurdugu satiri okur.
+      AOnRequest ana thread'de cagirilir. }
+    procedure Serve(const AOnRequest: TFunc<string, string>);
     { Ortak ad baska bir IDE'de mi }
     function SharedElsewhere: Boolean;
   end;
@@ -49,12 +54,14 @@ type
     FPipe: THandle;
     FQueueOwner: TThread;
     FOnLine: TProc<string>;
+    FOnRequest: TFunc<string, string>;
     procedure EmitLine(const ALine: string);
+    procedure Answer(const ALine: string);
   protected
     procedure Execute; override;
   public
     constructor Create(APipe: THandle; AQueueOwner: TThread;
-      const AOnLine: TProc<string>);
+      const AOnLine: TProc<string>; const AOnRequest: TFunc<string, string>);
   end;
 
   { Yeni istemcileri kabul eder }
@@ -63,16 +70,67 @@ type
     FOnLine: TProc<string>;
     FClients: TObjectList<TPipeClientThread>;
     FName: string;
+    FOnRequest: TFunc<string, string>;
     FBlocked: Boolean; // ad baska bir IDE'de
     function NewPipe(AFirst: Boolean): THandle;
     procedure DropFinished;
   protected
     procedure Execute; override;
   public
-    constructor Create(const AName: string; const AOnLine: TProc<string>);
+    { AOnRequest verilirse her satir bir sorudur ve yaniti ayni pipe'a yazilir }
+    constructor Create(const AName: string; const AOnLine: TProc<string>;
+      const AOnRequest: TFunc<string, string> = nil);
     destructor Destroy; override;
     property Blocked: Boolean read FBlocked;
   end;
+
+  { Sorunun yaniti ana thread'de uretilir. Soran thread beklerken durdurulursa
+    kuyruktaki is sonradan calisabilir; ikisi de bu nesneyi tutar. }
+  IPipeAnswer = interface
+    procedure Put(const AText: string);
+    function Wait(AMs: Cardinal): Boolean;
+    function Text: string;
+  end;
+
+  TPipeAnswer = class(TInterfacedObject, IPipeAnswer)
+  private
+    FDone: THandle;
+    FText: string;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Put(const AText: string);
+    function Wait(AMs: Cardinal): Boolean;
+    function Text: string;
+  end;
+
+constructor TPipeAnswer.Create;
+begin
+  inherited;
+  FDone := CreateEvent(nil, True, False, nil);
+end;
+
+destructor TPipeAnswer.Destroy;
+begin
+  CloseHandle(FDone);
+  inherited;
+end;
+
+procedure TPipeAnswer.Put(const AText: string);
+begin
+  FText := AText;
+  SetEvent(FDone);
+end;
+
+function TPipeAnswer.Wait(AMs: Cardinal): Boolean;
+begin
+  Result := WaitForSingleObject(FDone, AMs) = WAIT_OBJECT_0;
+end;
+
+function TPipeAnswer.Text: string;
+begin
+  Result := FText;
+end;
 
 function ConvertStringSecurityDescriptorToSecurityDescriptorW(AText: PWideChar;
   ARevision: DWORD; var ADescriptor: Pointer; ASize: PULONG): BOOL; stdcall;
@@ -146,11 +204,12 @@ end;
 { TPipeClientThread }
 
 constructor TPipeClientThread.Create(APipe: THandle; AQueueOwner: TThread;
-  const AOnLine: TProc<string>);
+  const AOnLine: TProc<string>; const AOnRequest: TFunc<string, string>);
 begin
   FPipe := APipe;
   FQueueOwner := AQueueOwner;
   FOnLine := AOnLine;
+  FOnRequest := AOnRequest;
   inherited Create(False);
 end;
 
@@ -169,6 +228,30 @@ begin
     begin
       OnLine(Line);
     end);
+end;
+
+{ Soruyu ana thread'e verir, yaniti bekleyip pipe'a yazar }
+procedure TPipeClientThread.Answer(const ALine: string);
+var
+  Reply: IPipeAnswer;
+  OnRequest: TFunc<string, string>;
+  Line: string;
+  Data: TBytes;
+  Written: DWORD;
+begin
+  Reply := TPipeAnswer.Create;
+  OnRequest := FOnRequest;
+  Line := ALine;
+  TThread.Queue(FQueueOwner,
+    procedure
+    begin
+      Reply.Put(OnRequest(Line));
+    end);
+  while not Reply.Wait(100) do
+    if Terminated then
+      Exit;
+  Data := TEncoding.UTF8.GetBytes(Reply.Text + #10);
+  WriteFile(FPipe, Data[0], Length(Data), Written, nil);
 end;
 
 procedure TPipeClientThread.Execute;
@@ -194,7 +277,10 @@ begin
         if Acc[i] = 10 then
         begin
           if i > LineStart then
-            EmitLine(TEncoding.UTF8.GetString(Acc, LineStart, i - LineStart));
+            if Assigned(FOnRequest) then
+              Answer(TEncoding.UTF8.GetString(Acc, LineStart, i - LineStart))
+            else
+              EmitLine(TEncoding.UTF8.GetString(Acc, LineStart, i - LineStart));
           LineStart := i + 1;
         end;
       if LineStart > 0 then
@@ -212,10 +298,11 @@ end;
 { TPipeListenerThread }
 
 constructor TPipeListenerThread.Create(const AName: string;
-  const AOnLine: TProc<string>);
+  const AOnLine: TProc<string>; const AOnRequest: TFunc<string, string>);
 begin
   FName := AName;
   FOnLine := AOnLine;
+  FOnRequest := AOnRequest;
   FClients := TObjectList<TPipeClientThread>.Create(True);
   inherited Create(False);
 end;
@@ -274,7 +361,7 @@ begin
       Connected := Pipe;
       Pipe := NewPipe(False); // ad bosta kalmasin diye istemciden once
       DropFinished;
-      FClients.Add(TPipeClientThread.Create(Connected, Self, FOnLine));
+      FClients.Add(TPipeClientThread.Create(Connected, Self, FOnLine, FOnRequest));
     end
     else
     begin
@@ -313,6 +400,13 @@ begin
       FOnLine);
 end;
 
+procedure TDiagPipeServer.Serve(const AOnRequest: TFunc<string, string>);
+begin
+  if FQueryThread = nil then
+    FQueryThread := TPipeListenerThread.Create(
+      Format('%sQuery-%d', [DIAG_PIPE_NAME, GetCurrentProcessId]), nil, AOnRequest);
+end;
+
 function TDiagPipeServer.SharedElsewhere: Boolean;
 begin
   Result := (FThread <> nil) and TPipeListenerThread(FThread).Blocked;
@@ -320,6 +414,12 @@ end;
 
 destructor TDiagPipeServer.Destroy;
 begin
+  if FQueryThread <> nil then
+  begin
+    StopThread(FQueryThread);
+    TThread.RemoveQueuedEvents(FQueryThread);
+    FQueryThread.Free;
+  end;
   if FOwnThread <> nil then
   begin
     StopThread(FOwnThread);

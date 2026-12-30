@@ -23,47 +23,38 @@
     <Target Name="FreezeDemo">
         <MSBuild Projects="FreezeDemo\FreezeDemo.dproj"/>
     </Target>
-    <Target Name="FreezeDemoClean">
+    <Target Name="FreezeDemo:Clean">
         <MSBuild Projects="FreezeDemo\FreezeDemo.dproj" Targets="Clean"/>
     </Target>
-    <Target Name="FreezeDemoMake">
+    <Target Name="FreezeDemo:Make">
         <MSBuild Projects="FreezeDemo\FreezeDemo.dproj" Targets="Make"/>
     </Target>
     <Target Name="SqlDemo">
         <MSBuild Projects="SqlDemo\SqlDemo.dproj"/>
     </Target>
-    <Target Name="SqlDemoClean">
+    <Target Name="SqlDemo:Clean">
         <MSBuild Projects="SqlDemo\SqlDemo.dproj" Targets="Clean"/>
     </Target>
-    <Target Name="SqlDemoMake">
+    <Target Name="SqlDemo:Make">
         <MSBuild Projects="SqlDemo\SqlDemo.dproj" Targets="Make"/>
     </Target>
     <Target Name="RestDemo">
         <MSBuild Projects="RestDemo\RestDemo.dproj"/>
     </Target>
-    <Target Name="RestDemoClean">
+    <Target Name="RestDemo:Clean">
         <MSBuild Projects="RestDemo\RestDemo.dproj" Targets="Clean"/>
     </Target>
-    <Target Name="RestDemoMake">
+    <Target Name="RestDemo:Make">
         <MSBuild Projects="RestDemo\RestDemo.dproj" Targets="Make"/>
     </Target>
-    <Target Name="ALLBUILD">
+    <Target Name="Build">
         <CallTarget Targets="FreezeDemo;SqlDemo;RestDemo"/>
     </Target>
-    <Target Name="ALLCLEAN">
-        <CallTarget Targets="FreezeDemoClean;SqlDemoClean;RestDemoClean"/>
-    </Target>
-    <Target Name="ALLMAKE">
-        <CallTarget Targets="FreezeDemoMake;SqlDemoMake;RestDemoMake"/>
-    </Target>
-    <Target Name="Build">
-        <CallTarget Targets="ALLBUILD"/>
-    </Target>
     <Target Name="Clean">
-        <CallTarget Targets="ALLCLEAN"/>
+        <CallTarget Targets="FreezeDemo:Clean;SqlDemo:Clean;RestDemo:Clean"/>
     </Target>
     <Target Name="Make">
-        <CallTarget Targets="ALLMAKE"/>
+        <CallTarget Targets="FreezeDemo:Make;SqlDemo:Make;RestDemo:Make"/>
     </Target>
     <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
 </Project>

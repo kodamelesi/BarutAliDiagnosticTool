@@ -15,6 +15,7 @@ type
   TJsonInfo = record
     IsJson: Boolean;
     Truncated: Boolean;  // ajan govdeyi kirpmis
+    Total: Integer;      // kirpilmadan onceki karakter sayisi; ajan bildirmediyse 0
     Bytes: Integer;      // govdenin UTF-8 boyu (kirpildiysa gelen kismin)
     ListName: string;    // en cok elemani olan dizinin alan adi; kokteyse bos
     ListCount: Integer;
@@ -59,6 +60,11 @@ type
   ile baslamiyorsa nil doner. Sonucu cagiran serbest birakir. *)
 function ParseJsonTree(const S: string; out ATruncated: Boolean): TJsonNode;
 
+{ Govde kirpilmissa gosterilecek not ('... (kirpildi, tamami N karakter)'), degilse bos }
+function CutNote(const S: string): string;
+{ Kirpilmis govdenin ajanin bildirdigi tam uzunlugu; kirpilmamissa veya bilinmiyorsa 0 }
+function FullLength(const S: string): Integer;
+
 { Istek metnini parametrelerine ayirir; PrettyRequest ile ayni kurallar }
 function SplitRequest(const S: string): TArray<TRequestPart>;
 
@@ -100,17 +106,58 @@ const
   INDENT = 2;
   S_TRUNCATED = '... (truncated)';
 
-{ Ajanin kirpilmis govdenin sonuna ekledigi '... (kirpildi)' satirini ayirir }
-function SplitTruncated(const S: string; out ABody: string): Boolean;
+{ Ajanin kirpilmis govdenin sonuna ekledigi '... (kirpildi 148230)' satirini
+  ayirir. Sayi govdenin tam uzunlugudur; eski ajanlar yazmaz (ATotal = 0). }
+function SplitTruncated(const S: string; out ABody: string; out ATotal: Integer): Boolean; overload;
 var
-  M: TMatch;
+  M, N: TMatch;
 begin
-  M := TRegEx.Match(S, '\r?\n\.\.\. \([^()\r\n]{1,20}\)\s*$');
+  ATotal := 0;
+  M := TRegEx.Match(S, '\r?\n\.\.\. \(([^()\r\n]{1,30})\)\s*$');
   Result := M.Success;
   if Result then
-    ABody := Copy(S, 1, M.Index - 1)
+  begin
+    ABody := Copy(S, 1, M.Index - 1);
+    N := TRegEx.Match(M.Groups[1].Value, ' (\d{1,9})$');
+    if N.Success then
+      ATotal := StrToIntDef(N.Groups[1].Value, 0);
+  end
   else
     ABody := S;
+end;
+
+function SplitTruncated(const S: string; out ABody: string): Boolean; overload;
+var
+  Total: Integer;
+begin
+  Result := SplitTruncated(S, ABody, Total);
+end;
+
+function NoteText(ATotal: Integer): string;
+begin
+  if ATotal > 0 then
+    Result := Format(Tx('... (truncated, %.0n characters in all)'), [ATotal * 1.0])
+  else
+    Result := Tx(S_TRUNCATED);
+end;
+
+function CutNote(const S: string): string;
+var
+  Body: string;
+  Total: Integer;
+begin
+  if SplitTruncated(S, Body, Total) then
+    Result := NoteText(Total)
+  else
+    Result := '';
+end;
+
+function FullLength(const S: string): Integer;
+var
+  Body: string;
+begin
+  if not SplitTruncated(S, Body, Result) then
+    Result := 0;
 end;
 
 function PrettyJson(const S: string; out AInfo: TJsonInfo): string;
@@ -152,7 +199,7 @@ var
 
 begin
   AInfo := Default(TJsonInfo);
-  AInfo.Truncated := SplitTruncated(S, Body);
+  AInfo.Truncated := SplitTruncated(S, Body, AInfo.Total);
   Body := Body.Trim;
   AInfo.Bytes := TEncoding.UTF8.GetByteCount(Body);
   if (Body = '') or not CharInSet(Body[1], ['{', '[']) then
@@ -244,7 +291,7 @@ begin
     while Depth > 0 do
       Leave;
     if AInfo.Truncated then
-      SB.AppendLine.Append(Tx(S_TRUNCATED));
+      SB.AppendLine.Append(NoteText(AInfo.Total));
     Result := SB.ToString;
   finally
     SB.Free;
@@ -624,7 +671,9 @@ begin
     Result := Format('%d B', [AInfo.Bytes])
   else
     Result := Format('%.1f KB', [AInfo.Bytes / 1024]);
-  if AInfo.Truncated then
+  if AInfo.Truncated and (AInfo.Total > 0) then
+    Result := Format(Tx('first %s (truncated, %.0n characters in all)'), [Result, AInfo.Total * 1.0])
+  else if AInfo.Truncated then
     Result := Format(Tx('first %s (truncated)'), [Result]);
   if AInfo.ListCount < 2 then
     Exit;

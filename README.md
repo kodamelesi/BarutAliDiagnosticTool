@@ -123,6 +123,31 @@ The duration is until the server's first response. UniDAC, FireDAC and ADO give 
 
 The agents talk to the panel over the named pipe `\\.\pipe\BarutAliDiagTool`.
 
+## MCP server
+
+`mcp/diag-mcp.js` opens what the panel shows to an AI assistant (Claude Code and other MCP clients). After a change the assistant reads the numbers of requests, queries, freezes and measurements from the panel itself; no screenshots or copy and paste.
+
+Register (Claude Code, for all projects):
+
+```
+claude mcp add --scope user diag -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
+```
+
+The panel must be open and the program must run under the debugger. No dependencies; Node.js 18 or newer.
+
+| Tool | What it does |
+|---|---|
+| `diag_status` | Monitored process, latest CPU, memory and counter values, totals and limits |
+| `diag_requests`, `diag_request` | Backend requests (summary list); the bodies of one request |
+| `diag_queries`, `diag_query` | SQL queries (summary list); the statement and parameters of one query |
+| `diag_events`, `diag_event` | Events; what happened during a freeze and its code lines |
+| `diag_errors` | Exceptions and their call stacks |
+| `diag_memory`, `diag_count_objects` | Object counts by class; starts a new count |
+| `diag_measurements`, `diag_measure` | Measurements and their comparison; starts or stops a measurement |
+| `diag_clear`, `diag_report` | Clears the panel; saves the HTML report |
+
+The panel answers on a pipe named `\.\pipe\BarutAliDiagToolQuery-<IDE PID>`, which only the same Windows user on this computer can open. Lists return summaries; bodies arrive only when one entry is requested. Secrets the agent recognises arrive as `***`, but business data in requests and responses does reach the assistant: keep that in mind when you work with confidential data. When two Delphi instances have the panel open, the one that monitors a program is chosen; if both do, pass `ide` (the process id of the IDE) to the tool.
+
 ## Language
 
 The language is chosen once, when the package loads: Turkish if the Windows display language is Turkish, English otherwise. To choose it yourself, add a `Language` value (`en`, `tr` or `auto`) to the registry and restart Delphi:

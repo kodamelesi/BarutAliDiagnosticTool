@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "diag": {
+      "command": "node",
+      "args": ["mcp/diag-mcp.js"]
+    }
+  }
+}

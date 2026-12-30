@@ -19,7 +19,7 @@ interface
 
 uses
   Winapi.Windows, Winapi.Messages, System.SysUtils, System.Classes,
-  System.Generics.Collections, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
+  System.Generics.Collections, System.JSON, Vcl.Graphics, Vcl.Controls, Vcl.Forms,
   Vcl.ExtCtrls, Vcl.StdCtrls, Vcl.ComCtrls, Vcl.Dialogs, Vcl.Menus, DockForm, ToolsAPI,
   BarutAliDiag.Sampler, BarutAliDiag.Graph, BarutAliDiag.Timeline, BarutAliDiag.Freeze, BarutAliDiag.Hotspot,
   BarutAliDiag.Errors, BarutAliDiag.Heap, BarutAliDiag.Measure, BarutAliDiag.PipeServer,
@@ -69,6 +69,7 @@ type
 
   TBackendEntry = class
   public
+    Id: Integer;        // sorgu kanalinda kaydi gosterir
     TimeStr: string;
     Tick: UInt64;       // panele ulastigi an
     Arrived: TDateTime;
@@ -87,6 +88,7 @@ type
 
   TSqlEntry = class
   public
+    Id: Integer;
     TimeStr: string;
     Tick: UInt64;       // panele ulastigi an
     Source: string;
@@ -226,6 +228,7 @@ type
     FJsonView: TDiagJsonView;   // Backend ayrintisinin agac gorunumu
     FBackendMenu: TPopupMenu;
     FCurlFlash: Integer;        // dugmede 'Kopyalandi' yazisinin kalacagi saniye
+    FEntryId: Integer;
     FTimelineDirty: Boolean;    // yeni istek var, cizelge gorununce yenilenir
     FTimer: TTimer;
     FThemeNotifierIndex: Integer;
@@ -300,6 +303,8 @@ type
       State: TCustomDrawState; var DefaultDraw: Boolean);
     procedure TimerTick(Sender: TObject);
     procedure ShowChannelNote;
+    function HandleQuery(const ALine: string): string;
+    procedure RunQuery(const ACmd: string; AQuery, AReply: TJSONObject);
     procedure LoadSlowLimits;
     procedure ShowSlowLimit;
     function SelectedBackend: TBackendEntry;
@@ -379,7 +384,7 @@ implementation
 {$R *.dfm}
 
 uses
-  System.JSON, System.Win.Registry, Vcl.Clipbrd, System.StrUtils, System.Math, System.UITypes, DeskUtil,
+  System.Win.Registry, Vcl.Clipbrd, System.StrUtils, System.Math, System.UITypes, DeskUtil,
   System.RegularExpressions, System.Generics.Defaults, System.IOUtils, Vcl.Themes, Winapi.ShellAPI, System.DateUtils, BarutAliDiag.Report, BarutAliDiag.Icons,
   BarutAliDiag.PcInfo, BarutAliDiag.Lang;
 
@@ -988,6 +993,11 @@ begin
     procedure(ALine: string)
     begin
       HandlePipeLine(ALine);
+    end);
+  FPipeServer.Serve(
+    function(ALine: string): string
+    begin
+      Result := HandleQuery(ALine);
     end);
 
   TryAttachCurrentProcess;
@@ -2509,6 +2519,8 @@ begin
     if Kind = 'sql' then
     begin
       Q := TSqlEntry.Create;
+      Inc(FEntryId);
+      Q.Id := FEntryId;
       Q.TimeStr := J.GetValue<string>('t', '');
       Q.Source := J.GetValue<string>('src', '');
       Q.Sql := J.GetValue<string>('sql', '');
@@ -2522,6 +2534,8 @@ begin
     if Kind <> 'http' then
       Exit;
     Entry := TBackendEntry.Create;
+    Inc(FEntryId);
+    Entry.Id := FEntryId;
     Entry.TimeStr := J.GetValue<string>('t', '');
     Entry.Method := J.GetValue<string>('method', '');
     Entry.Url := J.GetValue<string>('url', '');
@@ -2925,9 +2939,9 @@ var
       end;
       if OldCut or NewCut then
         if not Tree then
-          SB.AppendLine(Tx('... (truncated)'))
+          SB.AppendLine(IfThen(NewCut, CutNote(ANewText), CutNote(AOldText)))
         else if Row.Kind = rkSection then
-          FJsonView.AddNote(Row, Tx('... (truncated)'));
+          FJsonView.AddNote(Row, IfThen(NewCut, CutNote(ANewText), CutNote(AOldText)));
     finally
       OldRoot.Free;
       NewRoot.Free;
@@ -3214,7 +3228,7 @@ var
       try
         Result := FJsonView.AddJson(AParent, Title, Root);
         if Truncated then
-          FJsonView.AddNote(Result, Tx('... (truncated)'));
+          FJsonView.AddNote(Result, CutNote(AText));
         Exit;
       finally
         Root.Free;
@@ -3993,6 +4007,513 @@ begin
     Editors.TopView.MoveViewToCursor;
     Editors.TopView.Paint;
   end;
+end;
+
+{ ---- Sorgu kanali (MCP sunucusu) ---- }
+
+{ Bir satir JSON soru alir, bir satir JSON yanit verir. Hata olursa
+  yanit 'error' alanini tasir. }
+function TBarutAliDiagToolForm.HandleQuery(const ALine: string): string;
+var
+  Value: TJSONValue;
+  Reply: TJSONObject;
+begin
+  Reply := TJSONObject.Create;
+  try
+    Value := nil;
+    try
+      try
+        Value := TJSONObject.ParseJSONValue(ALine);
+        if not (Value is TJSONObject) then
+          raise Exception.Create('The request is not a JSON object');
+        RunQuery(Value.GetValue<string>('cmd', ''), TJSONObject(Value), Reply);
+      finally
+        Value.Free;
+      end;
+    except
+      on E: Exception do
+      begin
+        Reply.Free;
+        Reply := TJSONObject.Create;
+        Reply.AddPair('error', E.Message);
+      end;
+    end;
+    Result := Reply.ToJSON;
+  finally
+    Reply.Free;
+  end;
+end;
+
+procedure TBarutAliDiagToolForm.RunQuery(const ACmd: string; AQuery, AReply: TJSONObject);
+var
+  Limit, Id, MaxChars: Integer;
+  Filter: string;
+  Issues: Boolean;
+
+  function Num(AValue: Double; ADigits: Integer = 1): TJSONNumber;
+  begin
+    Result := TJSONNumber.Create(RoundTo(AValue, -ADigits));
+  end;
+
+  function Cut(const S: string; AMax: Integer): string;
+  begin
+    if Length(S) > AMax then
+      Result := Copy(S, 1, AMax) + Format(' ... (%d of %d characters)', [AMax, Length(S)])
+    else
+      Result := S;
+  end;
+
+  procedure NeedProcess;
+  begin
+    if FSampler.Pid = 0 then
+      raise Exception.Create('No process is monitored. Start debugging the program in this IDE first.');
+  end;
+
+  procedure Status;
+  var
+    O: TJSONObject;
+  begin
+    AReply.AddPair('ide_pid', TJSONNumber.Create(GetCurrentProcessId));
+    AReply.AddPair('watching', TJSONBool.Create(FSampler.Pid <> 0));
+    AReply.AddPair('pid', TJSONNumber.Create(FSampler.Pid));
+    AReply.AddPair('exe', FReportExe);
+    AReply.AddPair('status_line', lblStatus.Caption);
+    AReply.AddPair('paused', TJSONBool.Create(FPaused));
+    AReply.AddPair('measuring', TJSONBool.Create(FMeasure.Active));
+    AReply.AddPair('measurements', TJSONNumber.Create(FMeasures.Count));
+    if FHaveLast then
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('cpu_percent', Num(FLast.CpuPercent));
+      O.AddPair('private_mb', Num(FLast.PrivateMB));
+      O.AddPair('working_set_mb', Num(FLast.WorkingSetMB));
+      O.AddPair('handles', TJSONNumber.Create(FLast.Handles));
+      O.AddPair('gdi', TJSONNumber.Create(FLast.GdiObjects));
+      O.AddPair('user', TJSONNumber.Create(FLast.UserObjects));
+      O.AddPair('threads', TJSONNumber.Create(FLast.Threads));
+      AReply.AddPair('sample', O);
+    end;
+    // sayaclar son Temizle'den beri; listeler en fazla son 500 kaydi tutar
+    O := TJSONObject.Create;
+    O.AddPair('http_requests', TJSONNumber.Create(FHttpCount));
+    O.AddPair('http_errors', TJSONNumber.Create(FHttpErrors));
+    O.AddPair('http_ms', TJSONNumber.Create(FHttpMs));
+    O.AddPair('sql_queries', TJSONNumber.Create(FSqlCount));
+    O.AddPair('sql_errors', TJSONNumber.Create(FSqlErrors));
+    O.AddPair('sql_ms', Num(FSqlMs));
+    O.AddPair('freezes', TJSONNumber.Create(FFreezeCount));
+    O.AddPair('freeze_ms', TJSONNumber.Create(FFreezeMs));
+    O.AddPair('exceptions', TJSONNumber.Create(FErrors.Count));
+    O.AddPair('events', TJSONNumber.Create(FEvents.Count));
+    AReply.AddPair('totals', O);
+    O := TJSONObject.Create;
+    O.AddPair('slow_request_ms', TJSONNumber.Create(GSlowRequestMs));
+    O.AddPair('slow_query_ms', TJSONNumber.Create(GSlowSqlMs));
+    O.AddPair('freeze_ms', TJSONNumber.Create(FFreezeLimit));
+    AReply.AddPair('limits', O);
+    AReply.AddPair('counting_objects', TJSONBool.Create(FHeapJob <> nil));
+    AReply.AddPair('object_counts', TJSONNumber.Create(Length(FHeapCounts)));
+    AReply.AddPair('shared_channel_in_other_ide',
+      TJSONBool.Create(FPipeServer.SharedElsewhere));
+  end;
+
+  procedure Requests;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    E: TBackendEntry;
+    i: Integer;
+  begin
+    Arr := TJSONArray.Create;
+    AReply.AddPair('requests', Arr);
+    for i := FBackend.Count - 1 downto 0 do
+    begin
+      E := FBackend[i];
+      if (Issues and not (E.IsError or E.IsSlow)) or not E.Matches(Filter) then
+        Continue;
+      if Arr.Count >= Limit then
+        Break;
+      O := TJSONObject.Create;
+      O.AddPair('id', TJSONNumber.Create(E.Id));
+      O.AddPair('time', E.TimeStr);
+      O.AddPair('method', E.Method);
+      O.AddPair('url', E.Url);
+      O.AddPair('status', TJSONNumber.Create(E.Status));
+      O.AddPair('ms', TJSONNumber.Create(E.DurationMs));
+      if E.Error <> '' then
+        O.AddPair('error', E.Error);
+      if E.IsSlow then
+        O.AddPair('slow', TJSONBool.Create(True));
+      O.AddPair('request_chars', TJSONNumber.Create(Length(E.RequestBody)));
+      O.AddPair('response_chars', TJSONNumber.Create(Length(E.ResponseBody)));
+      // ajan govdeyi kirptiysa tam uzunluk
+      if FullLength(E.RequestBody) > 0 then
+        O.AddPair('request_full_chars', TJSONNumber.Create(FullLength(E.RequestBody)));
+      if FullLength(E.ResponseBody) > 0 then
+        O.AddPair('response_full_chars', TJSONNumber.Create(FullLength(E.ResponseBody)));
+      Arr.Add(O);
+    end;
+    AReply.AddPair('listed', TJSONNumber.Create(FBackend.Count));
+  end;
+
+  procedure Request;
+  var
+    E: TBackendEntry;
+  begin
+    for E in FBackend do
+      if E.Id = Id then
+      begin
+        AReply.AddPair('id', TJSONNumber.Create(E.Id));
+        AReply.AddPair('time', E.TimeStr);
+        AReply.AddPair('method', E.Method);
+        AReply.AddPair('url', E.Url);
+        AReply.AddPair('status', TJSONNumber.Create(E.Status));
+        AReply.AddPair('ms', TJSONNumber.Create(E.DurationMs));
+        AReply.AddPair('error', E.Error);
+        AReply.AddPair('request', Cut(E.RequestBody, MaxChars));
+        AReply.AddPair('response', Cut(E.ResponseBody, MaxChars));
+        if FullLength(E.RequestBody) > 0 then
+          AReply.AddPair('request_full_chars', TJSONNumber.Create(FullLength(E.RequestBody)));
+        if FullLength(E.ResponseBody) > 0 then
+          AReply.AddPair('response_full_chars', TJSONNumber.Create(FullLength(E.ResponseBody)));
+        Exit;
+      end;
+    raise Exception.CreateFmt('Request %d is not in the list any more', [Id]);
+  end;
+
+  procedure Queries;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    Q: TSqlEntry;
+    i: Integer;
+  begin
+    Arr := TJSONArray.Create;
+    AReply.AddPair('queries', Arr);
+    for i := FSql.Count - 1 downto 0 do
+    begin
+      Q := FSql[i];
+      if (Issues and not (Q.IsError or Q.IsSlow or Q.IsRepeated)) or not Q.Matches(Filter) then
+        Continue;
+      if Arr.Count >= Limit then
+        Break;
+      O := TJSONObject.Create;
+      O.AddPair('id', TJSONNumber.Create(Q.Id));
+      O.AddPair('time', Q.TimeStr);
+      if Q.DurationMs >= 0 then
+        O.AddPair('ms', Num(Q.DurationMs));
+      if Q.Rows >= 0 then
+        O.AddPair('rows', TJSONNumber.Create(Q.Rows));
+      if Q.IsRepeated then
+        O.AddPair('repeat', TJSONNumber.Create(Q.RepeatNo));
+      if Q.IsSlow then
+        O.AddPair('slow', TJSONBool.Create(True));
+      O.AddPair('source', Q.Source);
+      if Q.Error <> '' then
+        O.AddPair('error', Q.Error);
+      O.AddPair('sql', Cut(TRegEx.Replace(Q.Sql, '\s+', ' ').Trim, 300));
+      Arr.Add(O);
+    end;
+    AReply.AddPair('listed', TJSONNumber.Create(FSql.Count));
+  end;
+
+  procedure Query;
+  var
+    Q: TSqlEntry;
+  begin
+    for Q in FSql do
+      if Q.Id = Id then
+      begin
+        AReply.AddPair('id', TJSONNumber.Create(Q.Id));
+        AReply.AddPair('time', Q.TimeStr);
+        AReply.AddPair('ms', Num(Q.DurationMs));
+        AReply.AddPair('rows', TJSONNumber.Create(Q.Rows));
+        AReply.AddPair('repeat', TJSONNumber.Create(Q.RepeatNo));
+        AReply.AddPair('source', Q.Source);
+        AReply.AddPair('error', Q.Error);
+        AReply.AddPair('sql', Cut(Q.Sql, MaxChars));
+        AReply.AddPair('params', Cut(Q.Params, MaxChars));
+        Exit;
+      end;
+    raise Exception.CreateFmt('Query %d is not in the list any more', [Id]);
+  end;
+
+  procedure EventPairs(AObj: TJSONObject; const AEvent: TEventEntry);
+  begin
+    AObj.AddPair('id', TJSONNumber.Create(AEvent.Id));
+    AObj.AddPair('time', AEvent.TimeStr);
+    AObj.AddPair('event', AEvent.Event);
+    AObj.AddPair('detail', AEvent.Detail);
+    if AEvent.Ms > 0 then
+      AObj.AddPair('ms', TJSONNumber.Create(AEvent.Ms));
+  end;
+
+  procedure Events;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    i: Integer;
+  begin
+    Arr := TJSONArray.Create;
+    AReply.AddPair('events', Arr);
+    for i := FEvents.Count - 1 downto 0 do
+    begin
+      if Arr.Count >= Limit then
+        Break;
+      if (Filter <> '') and not ContainsText(FEvents[i].Event + ' ' + FEvents[i].Detail, Filter) then
+        Continue;
+      O := TJSONObject.Create;
+      EventPairs(O, FEvents[i]);
+      // donmanin kod satirlari 'event' sorgusuyla alinir
+      if Length(FEvents[i].Lines) > 0 then
+        O.AddPair('code_lines', TJSONNumber.Create(Length(FEvents[i].Lines)));
+      Arr.Add(O);
+    end;
+  end;
+
+  procedure Event;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    E: TEventEntry;
+    L: THotLine;
+    i: Integer;
+  begin
+    i := FindEvent(Id);
+    if i < 0 then
+      raise Exception.CreateFmt('Event %d is not in the list any more', [Id]);
+    E := FEvents[i];
+    EventPairs(AReply, E);
+    if E.Ms > 0 then
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('state', E.Facts.State);
+      O.AddPair('main_thread_cpu_percent', TJSONNumber.Create(E.Facts.Cpu));
+      O.AddPair('http_requests', TJSONNumber.Create(E.Facts.HttpCount));
+      O.AddPair('http_ms', TJSONNumber.Create(E.Facts.HttpMs));
+      O.AddPair('longest_request', E.Facts.Http);
+      O.AddPair('sql_queries', TJSONNumber.Create(E.Facts.SqlCount));
+      O.AddPair('sql_ms', TJSONNumber.Create(E.Facts.SqlMs));
+      O.AddPair('longest_query', E.Facts.Sql);
+      AReply.AddPair('during_freeze', O);
+    end;
+    // agac: depth alt cagriyi gosterir; ms o satirda gecen sure
+    Arr := TJSONArray.Create;
+    AReply.AddPair('code_lines', Arr);
+    for L in E.Lines do
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('depth', TJSONNumber.Create(L.Depth));
+      O.AddPair('ms', TJSONNumber.Create(L.Ms));
+      O.AddPair('routine', L.Routine);
+      O.AddPair('file', L.FileName);
+      O.AddPair('line', TJSONNumber.Create(L.Line));
+      if L.Inside <> '' then
+        O.AddPair('inside', L.Inside);
+      Arr.Add(O);
+    end;
+  end;
+
+  procedure Errors;
+  var
+    Arr, Frames: TJSONArray;
+    O: TJSONObject;
+    E: TErrorEntry;
+    F: TStackFrame;
+    i: Integer;
+  begin
+    Arr := TJSONArray.Create;
+    AReply.AddPair('exceptions', Arr);
+    for i := FErrors.Count - 1 downto 0 do
+    begin
+      E := FErrors[i];
+      if Arr.Count >= Limit then
+        Break;
+      if not E.Matches(Filter) then
+        Continue;
+      O := TJSONObject.Create;
+      O.AddPair('last_time', E.LastTime);
+      O.AddPair('count', TJSONNumber.Create(E.Count));
+      O.AddPair('class', E.Error.ErrorClass);
+      O.AddPair('message', E.Error.Message);
+      O.AddPair('location', E.Error.Location);
+      Frames := TJSONArray.Create;
+      for F in E.Error.Frames do
+        if Frames.Count < 30 then
+          if F.FileName <> '' then
+            Frames.Add(Format('%s  %s:%d', [F.Name, F.FileName, F.Line]))
+          else
+            Frames.Add(F.Name);
+      O.AddPair('stack', Frames);
+      Arr.Add(O);
+    end;
+  end;
+
+  procedure Memory;
+  var
+    Arr: TJSONArray;
+    O: TJSONObject;
+    Rows: TArray<THeapRow>;
+    R: THeapRow;
+  begin
+    AReply.AddPair('counts', TJSONNumber.Create(Length(FHeapCounts)));
+    AReply.AddPair('counting', TJSONBool.Create(FHeapJob <> nil));
+    AReply.AddPair('note', lblHeap.Caption);
+    Rows := Copy(FHeapRows);
+    // en cok artan basta
+    TArray.Sort<THeapRow>(Rows, TComparer<THeapRow>.Construct(
+      function(const A, B: THeapRow): Integer
+      begin
+        Result := B.TotalDiff - A.TotalDiff;
+        if Result = 0 then
+          Result := B.Count - A.Count;
+      end));
+    Arr := TJSONArray.Create;
+    AReply.AddPair('classes', Arr);
+    for R in Rows do
+    begin
+      if Arr.Count >= Limit then
+        Break;
+      if (Issues and (R.TotalDiff <= 0)) or
+         ((Filter <> '') and not ContainsText(R.Name + ' ' + R.UnitName, Filter)) then
+        Continue;
+      O := TJSONObject.Create;
+      O.AddPair('name', R.Name);
+      if R.UnitName <> '' then
+        O.AddPair('unit', R.UnitName);
+      O.AddPair('instances', TJSONNumber.Create(R.Count));
+      O.AddPair('since_last_count', TJSONNumber.Create(R.LastDiff));
+      O.AddPair('since_first_count', TJSONNumber.Create(R.TotalDiff));
+      O.AddPair('kb', TJSONNumber.Create(R.Bytes div 1024));
+      O.AddPair('kb_since_first_count', TJSONNumber.Create((R.Bytes - R.FirstBytes) div 1024));
+      if R.Rising then
+        O.AddPair('rising_in_last_three_counts', TJSONBool.Create(True));
+      O.AddPair('history', R.History);
+      Arr.Add(O);
+    end;
+  end;
+
+  procedure Measurements;
+  var
+    Arr: TJSONArray;
+    O, Values: TJSONObject;
+    M: TMetric;
+    C: TCompareLine;
+    i: Integer;
+  begin
+    AReply.AddPair('measuring', TJSONBool.Create(FMeasure.Active));
+    Arr := TJSONArray.Create;
+    AReply.AddPair('measurements', Arr);
+    for i := FMeasures.Count - 1 downto 0 do
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('no', TJSONNumber.Create(FMeasures[i].No));
+      O.AddPair('ended', FormatDateTime('hh:nn:ss', FMeasures[i].EndTime));
+      O.AddPair('exe', FMeasures[i].ExeName);
+      if FMeasures[i].ProcessEnded then
+        O.AddPair('process_ended', TJSONBool.Create(True));
+      Values := TJSONObject.Create;
+      for M := Low(TMetric) to High(TMetric) do
+        Values.AddPair(MetricName(M), FMeasures[i].Text(M));
+      O.AddPair('values', Values);
+      Arr.Add(O);
+    end;
+    // panelde secili olan iki olcum; yeni olcum bir oncekiyle karsilastirilir
+    Arr := TJSONArray.Create;
+    AReply.AddPair('comparison', Arr);
+    for C in FCompare do
+    begin
+      O := TJSONObject.Create;
+      O.AddPair('metric', C.Name);
+      O.AddPair('before', C.Before);
+      O.AddPair('after', C.After);
+      O.AddPair('change', C.Diff);
+      if C.Percent <> '' then
+        O.AddPair('percent', C.Percent);
+      case C.Change of
+        chBetter: O.AddPair('verdict', 'better');
+        chWorse: O.AddPair('verdict', 'worse');
+      end;
+      Arr.Add(O);
+    end;
+  end;
+
+  procedure Measure;
+  var
+    Action: string;
+  begin
+    Action := AQuery.GetValue<string>('action', '');
+    if not MatchStr(Action, ['start', 'stop']) then
+      raise Exception.Create('action must be "start" or "stop"');
+    if (Action = 'start') and not FMeasure.Active then
+    begin
+      NeedProcess;
+      btnMarkClick(nil);
+    end
+    else if (Action = 'stop') and FMeasure.Active then
+      btnMarkClick(nil);
+    AReply.AddPair('measuring', TJSONBool.Create(FMeasure.Active));
+    AReply.AddPair('measurements', TJSONNumber.Create(FMeasures.Count));
+  end;
+
+  procedure SaveReportTo;
+  var
+    Path: string;
+  begin
+    Path := AQuery.GetValue<string>('path', '');
+    if Path = '' then
+      Path := TPath.Combine(TPath.GetTempPath,
+        'diag-report-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.html');
+    SaveReport(Path);
+    AReply.AddPair('path', Path);
+  end;
+
+begin
+  Limit := EnsureRange(AQuery.GetValue<Integer>('limit', 50), 1, 500);
+  Id := AQuery.GetValue<Integer>('id', 0);
+  MaxChars := EnsureRange(AQuery.GetValue<Integer>('max_chars', 20000), 100, 200000);
+  Filter := AQuery.GetValue<string>('filter', '');
+  Issues := AQuery.GetValue<Boolean>('issues', False);
+  if ACmd = 'status' then
+    Status
+  else if ACmd = 'requests' then
+    Requests
+  else if ACmd = 'request' then
+    Request
+  else if ACmd = 'queries' then
+    Queries
+  else if ACmd = 'query' then
+    Query
+  else if ACmd = 'events' then
+    Events
+  else if ACmd = 'event' then
+    Event
+  else if ACmd = 'errors' then
+    Errors
+  else if ACmd = 'memory' then
+    Memory
+  else if ACmd = 'measurements' then
+    Measurements
+  else if ACmd = 'measure' then
+    Measure
+  else if ACmd = 'count_objects' then
+  begin
+    NeedProcess;
+    if FHeapJob <> nil then
+      raise Exception.Create('A count is already running');
+    btnHeapClick(nil);
+    AReply.AddPair('started', TJSONBool.Create(FHeapJob <> nil));
+    AReply.AddPair('note', 'The count takes a few seconds; read "memory" until counting is false');
+  end
+  else if ACmd = 'clear' then
+  begin
+    btnClearClick(nil);
+    AReply.AddPair('cleared', TJSONBool.Create(True));
+  end
+  else if ACmd = 'report' then
+    SaveReportTo
+  else
+    raise Exception.CreateFmt('Unknown command "%s"', [ACmd]);
 end;
 
 { Ortak pipe baska bir IDE'deyse durum satirinin sonuna not ekler }

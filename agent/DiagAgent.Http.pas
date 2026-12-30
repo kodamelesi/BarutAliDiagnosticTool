@@ -118,7 +118,8 @@ end;
 function Truncated(const S: string): string;
 begin
   if Length(S) > MAX_BODY_LEN then
-    Result := Copy(S, 1, MAX_BODY_LEN) + sLineBreak + '... (truncated)'
+    // tam uzunluk da gider; panel neyin eksik oldugunu gosterir
+    Result := Copy(S, 1, MAX_BODY_LEN) + sLineBreak + Format('... (truncated %d)', [Length(S)])
   else
     Result := S;
 end;

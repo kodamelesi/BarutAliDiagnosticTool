@@ -124,6 +124,31 @@ Ajanlar panelle `\\.\pipe\BarutAliDiagTool` adlı named pipe üzerinden konuşur
 
 Süre, sunucunun ilk yanıtına kadardır. UniDAC, FireDAC ve ADO'da SELECT için satır sayısı gösterilmez. ADO'da süre, istemci tarafı imleçte (varsayılan `clUseClient`) satırların çekilmesini de kapsayabilir. FireDAC'ta `Post`/`Delete` ile çalışan güncellemeler tablo adıyla gelir, örneğin `CUSTOMER (Update)`. Prisma satır sayısı vermez; Prisma'nın hatası sorgudan ayrı bir satırda çıkar.
 
+## MCP sunucusu
+
+`mcp/diag-mcp.js`, panelin gösterdiklerini bir yapay zekâ asistanına (Claude Code ve diğer MCP istemcileri) açar. Asistan bir değişiklikten sonra isteklerin, sorguların, donmaların ve ölçümlerin sayılarını panelden kendisi okur; ekran görüntüsü ya da kopyala-yapıştır gerekmez.
+
+Kayıt (Claude Code, bütün projeler için):
+
+```
+claude mcp add --scope user diag -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
+```
+
+Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; Node.js 18 veya üstü yeter.
+
+| Araç | Ne yapar |
+|---|---|
+| `diag_status` | İzlenen süreç, son CPU/bellek/sayaç değerleri, toplamlar ve sınırlar |
+| `diag_requests`, `diag_request` | Backend istekleri (özet liste); tek isteğin gövdeleri |
+| `diag_queries`, `diag_query` | SQL sorguları (özet liste); tek sorgunun metni ve parametreleri |
+| `diag_events`, `diag_event` | Olaylar; bir donmanın sırasında olanlar ve kod satırları |
+| `diag_errors` | Exception'lar ve çağrı yığınları |
+| `diag_memory`, `diag_count_objects` | Sınıflara göre nesne sayıları; yeni sayım başlatır |
+| `diag_measurements`, `diag_measure` | Ölçümler ve karşılaştırma; ölçümü başlatır/bitirir |
+| `diag_clear`, `diag_report` | Paneli temizler; HTML raporu kaydeder |
+
+Panel, `\.\pipe\BarutAliDiagToolQuery-<IDE PID>` adlı bir kanaldan yanıt verir; kanalı yalnız bu bilgisayarda aynı Windows kullanıcısı açabilir. Listeler özet döner; gövdeler yalnız tek kayıt istendiğinde gelir. Ajanın tanıdığı gizli değerler `***` olarak gelir, ama istek ve yanıtlardaki iş verisi asistana gider: gizli veriyle çalışırken bunu göz önünde bulundurun. İki Delphi'de panel açıksa program izleyen seçilir; ikisi de izliyorsa araca `ide` (IDE'nin PID'i) verilir.
+
 ## Birimler
 
 | Birim | Görev |

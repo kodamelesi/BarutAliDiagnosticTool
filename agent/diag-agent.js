@@ -43,7 +43,7 @@ function connect() {
 
 function cut(value) {
     const text = value === undefined || value === null ? '' : String(value);
-    return text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + '\n... (truncated)' : text;
+    return text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) + `\n... (truncated ${text.length})` : text;
 }
 
 function clock() {
