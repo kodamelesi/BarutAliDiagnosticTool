@@ -22,8 +22,8 @@ interface
 
 const
   ALLOC_MAGIC = $41444C45;
-  ALLOC_VERSION = 1;
-  ALLOC_FRAMES = 14;
+  ALLOC_VERSION = 2;
+  ALLOC_FRAMES = 62;
   ALLOC_SLOTS = 65536; // ikinin kuvveti
   ALLOC_PROBES = 24;
   ALLOC_TOMBSTONE = 1; // silinmis kayit; arama surer
@@ -57,8 +57,8 @@ implementation
 uses
   Winapi.Windows, System.SysUtils;
 
-{$IF SizeOf(TAllocEntry) <> 128}
-  {$MESSAGE ERROR 'TAllocEntry 128 bayt olmali'}
+{$IF SizeOf(TAllocEntry) <> 512}
+  {$MESSAGE ERROR 'TAllocEntry 512 bayt olmali'}
 {$IFEND}
 
 function RtlCaptureStackBackTrace(AFramesToSkip, AFramesToCapture: Cardinal;
@@ -138,7 +138,7 @@ end;
   donus adresi de girebilir. }
 function CaptureStack(AFrames: Pointer): Integer;
 const
-  MAX_WORDS = 512;
+  MAX_WORDS = 2048;
 var
   P, Top: PNativeUInt;
   V: NativeUInt;

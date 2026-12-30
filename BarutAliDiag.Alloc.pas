@@ -16,8 +16,8 @@ uses
 const
   // DiagAgent.Alloc ile ayni olmali
   ALLOC_MAGIC = $41444C45;
-  ALLOC_VERSION = 1;
-  ALLOC_FRAMES = 14;
+  ALLOC_VERSION = 2;
+  ALLOC_FRAMES = 62;
   ALLOC_SLOTS = 65536;
   ALLOC_TOMBSTONE = 1;
 
@@ -112,8 +112,8 @@ function GroupCreators(const ARecords: TArray<TAllocRecord>; const APlace: TPlac
 
 implementation
 
-{$IF SizeOf(TAllocEntry) <> 128}
-  {$MESSAGE ERROR 'TAllocEntry 128 bayt olmali'}
+{$IF SizeOf(TAllocEntry) <> 512}
+  {$MESSAGE ERROR 'TAllocEntry 512 bayt olmali'}
 {$IFEND}
 
 function TCreatorFrame.Text: string;
