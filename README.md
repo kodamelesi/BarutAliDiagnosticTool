@@ -130,7 +130,7 @@ The agents talk to the panel over the named pipe `\\.\pipe\BarutAliDiagTool`.
 Register (Claude Code, for all projects):
 
 ```
-claude mcp add --scope user diag -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
+claude mcp add --scope user barutali-diagnostic-tool -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
 ```
 
 The panel must be open and the program must run under the debugger. No dependencies; Node.js 18 or newer.

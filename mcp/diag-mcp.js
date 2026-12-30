@@ -13,7 +13,7 @@
  * assistant that reads it: request and response bodies may hold business data.
  *
  * Register (Claude Code):
- *   claude mcp add diag -- node <path>\diag-mcp.js
+ *   claude mcp add barutali-diagnostic-tool -- node <path>\diag-mcp.js
  * No dependencies; Node.js 18 or newer.
  */
 'use strict';
@@ -23,6 +23,19 @@ const readline = require('readline');
 
 const PIPE_PREFIX = 'BarutAliDiagToolQuery-';
 const SERVER_NAME = 'barutali-diagnostic-tool';
+const SERVER_TITLE = 'BarutAli Diagnostic Tool';
+
+// Icon of the server (MCP 2025-11-25, serverInfo.icons), embedded so that the
+// script stays a single file: icons/app-icon.svg. "light" is drawn for a light
+// background.
+const ICON_SVG = ink => '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round">' +
+  '<rect x="1.5" y="2.5" width="21" height="19" rx="4" stroke="' + ink + '" stroke-width="1.6"/>' +
+  '<path d="M3 12.5h4.5L10 7l4 11 2.5-5.5H21" stroke="#2FA860" stroke-width="1.9"/></svg>';
+const icon = (ink, theme) => ({
+  src: 'data:image/svg+xml;base64,' + Buffer.from(ICON_SVG(ink)).toString('base64'),
+  mimeType: 'image/svg+xml', sizes: ['any'], theme,
+});
+const SERVER_ICONS = [icon('#171B22', 'light'), icon('#F1F3F5', 'dark')];
 const TIMEOUT_MS = 15000;
 
 const ide = { type: 'integer', description: 'Process id of the Delphi IDE to ask. Only needed when several IDEs have the panel open.' };
@@ -142,7 +155,7 @@ async function handle(message) {
       send({ jsonrpc: '2.0', id, result: {
         protocolVersion: (params && params.protocolVersion) || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: SERVER_NAME, version: '1.0.0' },
+        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.1.0', icons: SERVER_ICONS },
         instructions: 'Reads the Diagnostic Tool panel of the Delphi IDE on this computer. The panel must be open and the program must run under the debugger. Start with diag_status. Lists return summaries; ask for one request, query or event by id to see its content.',
       } });
     } else if (method === 'ping') {

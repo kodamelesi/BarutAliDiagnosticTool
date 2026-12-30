@@ -131,7 +131,7 @@ Süre, sunucunun ilk yanıtına kadardır. UniDAC, FireDAC ve ADO'da SELECT içi
 Kayıt (Claude Code, bütün projeler için):
 
 ```
-claude mcp add --scope user diag -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
+claude mcp add --scope user barutali-diagnostic-tool -- node "C:\...\BarutAliDiagnosticTool\mcp\diag-mcp.js"
 ```
 
 Panel açık ve program debug altında olmalıdır. Bağımlılığı yoktur; Node.js 18 veya üstü yeter.

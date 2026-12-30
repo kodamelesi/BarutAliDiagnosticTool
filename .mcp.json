@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "diag": {
+    "barutali-diagnostic-tool": {
       "command": "node",
       "args": ["mcp/diag-mcp.js"]
     }
