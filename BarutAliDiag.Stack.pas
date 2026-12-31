@@ -77,6 +77,11 @@ type
 function ModuleNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
 { Windows'un modulu veya hicbir modulde degil }
 function IsSystemAddress(const ARanges: TModuleRanges; AAddress: UInt64): Boolean;
+{ Adres bir Windows kitapliginin disa actigi yordamin icindeyse yordamin adi
+  (PeekMessageW gibi); bilinmiyorsa bos. Kitaplik bu surecte de ayni adreste
+  yuklu olmalidir: Windows kitapliklari ayni bit genisligindeki sureclerde
+  ayni adrestedir. Yalniz ana is parcacigindan cagrilir. }
+function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
 
 implementation
 
@@ -139,6 +144,101 @@ var
 begin
   i := IndexOfRange(ARanges, AAddress);
   Result := (i < 0) or ARanges[i].IsSystem;
+end;
+
+type
+  TExport = record
+    Rva: Cardinal;
+    Name: string;
+  end;
+
+const
+  MAX_API_BYTES = $300; // disa acilan addan bu kadar uzaktaki kod baska yordamdir
+
+var
+  ExportLists: TDictionary<HMODULE, TArray<TExport>>;
+
+function LoadExports(AModule: HMODULE): TArray<TExport>;
+var
+  Base: PByte;
+  Nt: PImageNtHeaders;
+  Dir: TImageDataDirectory;
+  Exp: PImageExportDirectory;
+  Names, Funcs: PCardinal;
+  Ords: PWord;
+  i: Integer;
+  E: TExport;
+begin
+  Result := nil;
+  try
+    Base := PByte(AModule);
+    if PImageDosHeader(Base)^.e_magic <> IMAGE_DOS_SIGNATURE then
+      Exit;
+    Nt := PImageNtHeaders(Base + PImageDosHeader(Base)^._lfanew);
+    Dir := Nt^.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (Dir.VirtualAddress = 0) or (Dir.Size = 0) then
+      Exit;
+    Exp := PImageExportDirectory(Base + Dir.VirtualAddress);
+    Names := PCardinal(Base + Cardinal(Exp^.AddressOfNames));
+    Funcs := PCardinal(Base + Cardinal(Exp^.AddressOfFunctions));
+    Ords := PWord(Base + Cardinal(Exp^.AddressOfNameOrdinals));
+    for i := 0 to Integer(Exp^.NumberOfNames) - 1 do
+    begin
+      E.Rva := PCardinal(PByte(Funcs) + PWord(PByte(Ords) + i * 2)^ * 4)^;
+      // baska kitapliga yonlendirme: adres disa aktarma tablosunun icindedir
+      if (E.Rva >= Dir.VirtualAddress) and (E.Rva < Dir.VirtualAddress + Dir.Size) then
+        Continue;
+      E.Name := string(AnsiString(PAnsiChar(Base + PCardinal(PByte(Names) + i * 4)^)));
+      Result := Result + [E];
+    end;
+    TArray.Sort<TExport>(Result, TComparer<TExport>.Construct(
+      function(const A, B: TExport): Integer
+      begin
+        Result := CompareValue(A.Rva, B.Rva);
+      end));
+  except
+    Result := nil; // kitaplik o anda bosaltildi
+  end;
+end;
+
+function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
+var
+  i, L, H, M: Integer;
+  Module: HMODULE;
+  List: TArray<TExport>;
+  Rva: UInt64;
+begin
+  Result := '';
+  i := IndexOfRange(ARanges, AAddress);
+  if (i < 0) or not ARanges[i].IsSystem then
+    Exit;
+  Module := GetModuleHandle(PChar(ARanges[i].Name));
+  if (Module = 0) or (UInt64(Module) <> ARanges[i].Base) then
+    Exit;
+  if ExportLists = nil then
+    ExportLists := TDictionary<HMODULE, TArray<TExport>>.Create;
+  if not ExportLists.TryGetValue(Module, List) then
+  begin
+    List := LoadExports(Module);
+    ExportLists.Add(Module, List);
+  end;
+  Rva := AAddress - ARanges[i].Base;
+  L := 0;
+  H := High(List);
+  M := -1;
+  while L <= H do
+  begin
+    i := (L + H) div 2;
+    if List[i].Rva <= Rva then
+    begin
+      M := i;
+      L := i + 1;
+    end
+    else
+      H := i - 1;
+  end;
+  if (M >= 0) and (Rva - List[M].Rva < MAX_API_BYTES) then
+    Result := List[M].Name;
 end;
 
 { TStackReader }
@@ -600,5 +700,10 @@ begin
     Ebp := Next;
   end;
 end;
+
+initialization
+
+finalization
+  ExportLists.Free;
 
 end.

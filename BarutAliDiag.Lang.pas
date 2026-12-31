@@ -392,6 +392,7 @@ begin
   Add('Delphi''s memory manager was not found; the program may use a different memory manager.', 'Delphi''nin bellek yöneticisi bulunamadı; program başka bir bellek yöneticisi kullanıyor olabilir.');
   Add('Could not read the program''s memory; the program may have closed.', 'Programın belleği okunamadı; program kapanmış olabilir.');
   Add('(main program)', '(ana program)');
+  Add('(outside own code)', '(kendi kodun dışında)');
   Add('Duration (s)', 'Süre (sn)');
   Add('Memory growth (MB)', 'Bellek artışı (MB)');
   Add('WS growth (MB)', 'WS artışı (MB)');

@@ -5356,7 +5356,7 @@ var
       AReply.AddPair('main_thread_unreadable', TJSONBool.Create(True));
     if P.Data.Truncated then
       AReply.AddPair('sample_limit_reached', TJSONBool.Create(True));
-    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. Lines under 2% of busy_ms are left out. Sampled every 10 ms, so values are approximate.');
+    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. A row with an empty file is time spent below its parent with no own line on the stack (drawing, components, drivers); routine then names the library or Delphi source line it was in. Short lines (under 2% of busy_ms, at most 40 ms) are left out. Sampled every 10 ms, so values are approximate.');
     Arr := TJSONArray.Create;
     AReply.AddPair('code_lines', Arr);
     for L in P.Lines do

@@ -9,7 +9,11 @@
 
   Agacta yalniz programin kendi satirlari vardir. Kaynak satiri olmayanlar
   (Windows, debug bilgisi olmayan bilesenler) ile Delphi'nin kaynaklari agaca
-  girmez; en icteki satirin nerede bekledigini gosteren 'Inside' icin kullanilir. }
+  girmez; en icteki satirin nerede bekledigini gosteren 'Inside' icin kullanilir.
+
+  Profilde bir satirin altinda kendi satirimiz olmadan gecen sure de ayrica
+  gosterilir (FileName bos, Routine gecen yer): cizim ya da bilesen icinde gecen
+  zaman boylece kaybolmaz. }
 
 interface
 
@@ -24,7 +28,7 @@ type
     CpuMs: Integer; // islemci zamani; yalniz profilde
     FileName: string;
     Line: Integer;
-    Routine: string;
+    Routine: string; // FileName bossa: kendi kodun disinda gecen surenin yeri
     Inside: string; // en cok zaman gecen ic nokta; altinda satir varsa bos
     function Location: string;
   end;
@@ -56,6 +60,7 @@ type
       Place: TPlace;
       Children: TObjectList<TNode>;
       Inside: TDictionary<string, Integer>;
+      InsideCpu: TDictionary<string, Integer>;
       constructor Create;
       destructor Destroy; override;
       function Child(const APlace: TPlace): TNode;
@@ -72,7 +77,8 @@ type
     function RoutineOf(const APlace: TPlace): string;
     function InsideOf(const AFreeze: TFreeze;
       const ASample: TStackSample; ACount: Integer): string;
-    procedure Flatten(ANode: TNode; ADepth, AMinMs: Integer; var ALines: THotLines);
+    procedure Flatten(ANode: TNode; ADepth, AMinMs, AMaxLines: Integer;
+      AOutside: Boolean; var ALines: THotLines);
   public
     constructor Create;
     destructor Destroy; override;
@@ -102,12 +108,15 @@ uses
 
 const
   MAX_LINES = 60;
+  MAX_PROFILE_LINES = 200;
+  MAX_PROFILE_ADDRESSES = 1500; // adres basina 16 ms: en cok yarim dakika kadar
 
-{ Bundan kisa satirlar gosterilmez }
+{ Bundan kisa satirlar gosterilmez. Profilde esik uzun olcumde buyumez: yoksa
+  suresi belli olan satirlar toplamin yuzdesine takilip kaybolur. }
 function MinMs(const AFreeze: TFreeze): Integer;
 begin
   if AFreeze.Profile then
-    Result := Max(20, AFreeze.DurationMs div 50)
+    Result := EnsureRange(AFreeze.DurationMs div 50, 10, 40)
   else
     Result := Max(30, AFreeze.DurationMs div 20);
 end;
@@ -166,7 +175,11 @@ begin
         Sorted.Add(Item);
     Sorted.Sort;
     for Item in Sorted do
+    begin
+      if AFreeze.Profile and (Length(FTodo) >= MAX_PROFILE_ADDRESSES) then
+        Break;
       FTodo := FTodo + [TPair<Integer, Integer>.Create(Item.Sample, Item.Frame)];
+    end;
   finally
     Sorted.Free;
     Items.Free;
@@ -175,7 +188,10 @@ end;
 
 function THotLine.Location: string;
 begin
-  Result := Format('%s:%d', [ExtractFileName(FileName), Line]);
+  if FileName = '' then
+    Result := Tx('(outside own code)')
+  else
+    Result := Format('%s:%d', [ExtractFileName(FileName), Line]);
 end;
 
 function MainLine(const ALines: THotLines; ATotalMs: Integer): Integer;
@@ -199,10 +215,12 @@ begin
   inherited;
   Children := TObjectList<TNode>.Create(True);
   Inside := TDictionary<string, Integer>.Create;
+  InsideCpu := TDictionary<string, Integer>.Create;
 end;
 
 destructor THotspots.TNode.Destroy;
 begin
+  InsideCpu.Free;
   Inside.Free;
   Children.Free;
   inherited;
@@ -343,36 +361,57 @@ begin
 end;
 
 { En icteki kendi satirimizin altinda ne calisiyordu: Delphi kaynagindaki satir,
-  yoksa bekleme cagrilarinin disindaki ilk modul }
+  yoksa bekleme cagrilarinin disindaki ilk modul. Profilde en icteki yabanci
+  kitaplik (cizim, surucu) Delphi satirindan once gelir: sure orada geciyordur. }
 function THotspots.InsideOf(const AFreeze: TFreeze;
   const ASample: TStackSample; ACount: Integer): string;
 var
   i: Integer;
   P: TPlace;
-  Name: string;
+  Name, Api: string;
 begin
   Result := '';
+  Api := '';
+  if AFreeze.Profile then
+  begin
+    { Delphi kodunun cagirdigi Windows yordami: en icteki Windows
+      cercevelerinin sonuncusu }
+    i := 0;
+    while (i < ACount) and IsSystemAddress(AFreeze.Modules, ASample.Stack[i]) do
+      Inc(i);
+    if i > 0 then
+      Api := ApiNameOf(AFreeze.Modules, ASample.Stack[i - 1]);
+  end;
   for i := 0 to ACount - 1 do
   begin
     Name := ModuleNameOf(AFreeze.Modules, ASample.Stack[i]);
     P := PlaceOf(ASample, i);
     if P.FileName <> '' then
-      Exit(Format('%s:%d', [ExtractFileName(P.FileName), P.Line]));
+    begin
+      if AFreeze.Profile and (Result <> '') and
+         not SameText(ExtractFileExt(Result), '.exe') then
+        Exit;
+      Result := Format('%s:%d', [ExtractFileName(P.FileName), P.Line]);
+      if Api <> '' then
+        Result := Format('%s (%s)', [Api, Result]);
+      Exit;
+    end;
     if (Result = '') and not MatchText(Name, ['', 'ntdll.dll', 'win32u.dll',
       'KERNELBASE.dll', 'KERNEL32.DLL', 'USER32.dll', 'wow64.dll', 'wow64win.dll',
-      'wow64cpu.dll']) then
+      'wow64cpu.dll', 'gdi32.dll', 'gdi32full.dll', 'msvcrt.dll', 'ucrtbase.dll']) then
       Result := Name;
   end;
   if (Result = '') and (ACount > 0) then
     Result := ModuleNameOf(AFreeze.Modules, ASample.Stack[0]);
 end;
 
-procedure THotspots.Flatten(ANode: TNode; ADepth, AMinMs: Integer;
-  var ALines: THotLines);
+procedure THotspots.Flatten(ANode: TNode; ADepth, AMinMs, AMaxLines: Integer;
+  AOutside: Boolean; var ALines: THotLines);
 var
   N: TNode;
   L: THotLine;
   Pair: TPair<string, Integer>;
+  Pairs: TArray<TPair<string, Integer>>;
   Best: Integer;
 begin
   ANode.Children.Sort(TComparer<TNode>.Construct(
@@ -382,7 +421,7 @@ begin
     end));
   for N in ANode.Children do
   begin
-    if (N.Ms < AMinMs) or (Length(ALines) >= MAX_LINES) then
+    if (N.Ms < AMinMs) or (Length(ALines) >= AMaxLines) then
       Break;
     L := Default(THotLine);
     L.Depth := ADepth;
@@ -399,7 +438,28 @@ begin
         L.Inside := Pair.Key;
       end;
     ALines := ALines + [L];
-    Flatten(N, ADepth + 1, AMinMs, ALines);
+    Flatten(N, ADepth + 1, AMinMs, AMaxLines, AOutside, ALines);
+  end;
+  { Altinda kendi satirimiz olmadan gecen sure. Altinda hic satir yoksa yeri
+    satirin Inside'inda zaten yazar. }
+  if not AOutside or ((ADepth > 0) and (ANode.Children.Count = 0)) then
+    Exit;
+  Pairs := ANode.Inside.ToArray;
+  TArray.Sort<TPair<string, Integer>>(Pairs, TComparer<TPair<string, Integer>>.Construct(
+    function(const A, B: TPair<string, Integer>): Integer
+    begin
+      Result := B.Value - A.Value;
+    end));
+  for Pair in Pairs do
+  begin
+    if (Pair.Value < AMinMs) or (Length(ALines) >= AMaxLines) then
+      Break;
+    L := Default(THotLine);
+    L.Depth := ADepth;
+    L.Ms := Pair.Value;
+    ANode.InsideCpu.TryGetValue(Pair.Key, L.CpuMs);
+    L.Routine := Pair.Key;
+    ALines := ALines + [L];
   end;
 end;
 
@@ -512,15 +572,21 @@ begin
         Inc(N.CpuMs, S.CpuMs);
         Inner := i;
       end;
-      if (N <> Root) and (Inner > 0) then
+      { Profilde kendi satiri hic olmayan ornek de sayilir: yigin programin
+        satirlarina kadar izlenememis ya da is baska yerden baslamistir }
+      if ((N <> Root) or AFreeze.Profile) and (Inner > 0) then
       begin
         var Name := InsideOf(AFreeze, S, Inner);
         if not N.Inside.TryGetValue(Name, Ms) then
           Ms := 0;
         N.Inside.AddOrSetValue(Name, Ms + S.Ms);
+        if not N.InsideCpu.TryGetValue(Name, Ms) then
+          Ms := 0;
+        N.InsideCpu.AddOrSetValue(Name, Ms + S.CpuMs);
       end;
     end;
-    Flatten(Root, 0, MinMs(AFreeze), Result);
+    Flatten(Root, 0, MinMs(AFreeze), IfThen(AFreeze.Profile, MAX_PROFILE_LINES, MAX_LINES),
+      AFreeze.Profile, Result);
   finally
     Root.Free;
   end;
