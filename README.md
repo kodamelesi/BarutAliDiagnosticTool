@@ -2,7 +2,7 @@
 
 English | [Türkçe](README.tr.md)
 
-A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Studio Diagnostic Tools. It shows the CPU, memory and resource usage of the program you are debugging, freezes and where they happen, exceptions, classes growing in memory, HTTP requests and SQL queries in one panel.
+A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Studio Diagnostic Tools. It shows the CPU, memory and resource usage of the program you are debugging, freezes and where they happen, exceptions, classes growing in memory together with who holds and who creates their objects, HTTP requests and SQL queries in one panel.
 
 ![BarutAli Diagnostic Tool: CPU and memory graphs, a freeze selected on the Events tab and the code lines where it spent its time](docs/screenshots/en/overview.png)
 
@@ -16,7 +16,7 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 - **Legend**: the line under the graphs explains the markers; hover over it to see the limits too.
 - **Graph markers**: slow or repeated entries appear as orange dots, failed HTTP and SQL entries and exceptions as red dots. Hover over a dot for a summary; entries in the same second are merged into one dot (`+2`). A dot marks the moment the entry reached the panel, i.e. when the request finished.
 - **Timeline tab**: a timeline of HTTP requests. Requests with no gap longer than half a second are grouped; such a group is usually one action (opening a form, for example). Bars shifting to the right like stairs ran one after another, bars stacked under each other ran at the same time. If running one after another added 200 ms or more, the group title is orange; a request may depend on the response of the previous one, so not every sequence is a mistake. Hover for details, double-click to open the request in the Backend tab. The search box filters the timeline too.
-- **Backend details**: select a request in the list to see its body, headers and response below. JSON is indented; the response size and the item count of the longest list are shown on top. With the "Tree view" box checked the same entry is drawn as collapsible rows: a card with the method, address and status on top, values coloured by type, and the first fields of a closed object on its row. Click a row to open or close it, move with the arrow keys, Ctrl+C copies the selected row; the right-click menu copies the value or the JSON of a node (Ctrl+Shift+C) and opens or closes all nodes. The search box above the details searches the request and response: matching rows are marked, a match inside a closed node is opened, Enter goes to the next one and Shift+Enter to the previous one. The "cURL" button, or the right-click menu of the list, copies the selected request as a cURL command (bash); values hidden by the agent stay as `***` in the command. **Comparison**: select two requests in the list with Ctrl, or choose "Compare with previous response" in the right-click menu (the previous request to the same address is found), and the details show only what differs: changed values in orange with the old and the new one, added ones in green, removed ones in red; the time, status and duration of both requests are on top. The request body and parameters are compared as well. Field order in objects does not matter; lists are matched in order, or by `id` when every element carries a unique `id` field. For bodies that are not JSON the lines found on one side only are shown. The agent cuts bodies longer than 32,000 characters; the part that arrived is still formatted and ends with `... (truncated)`.
+- **Backend details**: select a request in the list to see its body, headers and response below. JSON is indented; the response size and the item count of the longest list are shown on top. With the "Tree view" box checked the same entry is drawn as collapsible rows: a card with the method, address and status on top, values coloured by type, and the first fields of a closed object on its row. Click a row to open or close it, move with the arrow keys, Ctrl+C copies the selected row; the right-click menu copies the value or the JSON of a node (Ctrl+Shift+C) and opens or closes all nodes. The search box above the details searches the request and response: matching rows are marked, a match inside a closed node is opened, Enter goes to the next one and Shift+Enter to the previous one. The "cURL" button, or the right-click menu of the list, copies the selected request as a cURL command (bash); values hidden by the agent stay as `***` in the command. **Comparison**: select two requests in the list with Ctrl, or choose "Compare with previous response" in the right-click menu (the previous request to the same address is found), and the details show only what differs: changed values in orange with the old and the new one, added ones in green, removed ones in red; the time, status and duration of both requests are on top. The request body and parameters are compared as well. Field order in objects does not matter; lists are matched in order, or by `id` when every element carries a unique `id` field. For bodies that are not JSON the lines found on one side only are shown. The agent cuts bodies longer than 32,000 characters; the part that arrived is still formatted, and the details show the full length (`first 32,000 (truncated, 91,591 characters in all)`).
 - **Freeze detection**: when the program does not respond for longer than the selected time (250 ms, 500 ms or 1 s; the box on the Events tab) it is written to Events with its duration and marked on the graph with a red band. It also shows whether the program was busy or waiting (CPU of the main thread) and the longest HTTP request and query running at that time. No code is added to the program. Start-up and stops at breakpoints, stepping and exceptions are not counted; if Delphi itself stalled at that moment and the remaining time is below the limit, no freeze is written.
 - **Where it froze**: while the program is not responding, the call stack of the main thread is read about 15 times a second. Select a freeze on the Events tab to see the program's own lines below it as a tree, with their durations and percentages; the "Inside" column shows what the innermost line was waiting for. Double-click to open the code. The lines arrive a few seconds after the freeze ends.
   - Durations come from sampling and are approximate; lines below 5% of the total are not shown.
@@ -27,10 +27,12 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 - **Memory tab**: "Count objects" counts the objects in the program's memory by class: instance count, size and the change between counts. When hunting a leak, do the action once and count (caches fill up the first time), then repeat the action and count again. Classes that grew in each of the last three counts turn orange and move to the top. Double-click to open the class's code (if the unit is in the open project).
   - No code is added to the program and the program is not stopped. If the program is busy at that moment the count may be off by a few objects.
   - The size is only the object's own block; strings and arrays held by objects are summed on separate rows. Growth is not always a leak; caches grow too.
-  - It does not show who created or holds an object.
+  - **Who holds it?**: select a class and press the button; the panel searches the program's memory for the objects that point to the objects of that class and lists them by class: how they hold it (field, list / array, interface), how many holders and how many references. The note above the list says for how many objects no holder was found; those are leaked, or live only in a local variable. Rows marked "(mutual)" are objects the selected one points to as well, usually its own parts; they are listed last because they do not keep it alive. No code is added to the program for this either.
+  - **Who creates it?**: needs the `DiagAgent.Alloc` unit in the program, see [Agents](#agents). Select a class and press the button to start watching, do the action you suspect in the program, then press "Show creators": the objects created since the watch started that are still alive are grouped by the line of your code that created them, with the callers of that line. Double-click to open the code. Objects that were freed in the meantime are not listed, so what remains is what the action left behind. Up to 62 stack frames are kept per object, enough to reach your own code through RTTI and JSON libraries.
   - Delphi's own memory manager is required. The 32-bit IDE cannot count a 64-bit program; the 64-bit IDE counts both.
 - **SQL tab**: queries of the application (UniDAC, FireDAC, ADO) and of an API running locally (Prisma, mssql): duration, row count, parameters and error. The selected time or more (100 ms to 5 s, 500 ms by default; the "Slow" box in the filter row) counts as slow. A query run 5 times with less than a second between runs is marked `×5` and written to Events. Needs an agent, see below.
 - **Search and filters**: search in the Events, Backend, SQL, Errors and Memory lists; in Backend only failed or slow requests (the limit is chosen in the "Slow" box, 1 s by default), in SQL only failed, slow or repeated queries.
+- **Compact view**: the ▲ button at the right end of the status line hides the graphs and counters and puts a one-line strip in their place: CPU, memory, GDI, USER, handles and threads, each with its latest value and a small graph of the last minute. The lists get the room. Click the strip to bring the graphs back; the choice is remembered.
 - **Pause / Clear**: while paused, the graph and the lists stand still; entries arriving meanwhile are added when you click "Resume".
 - **Event timeline**: process start/end, breakpoint added/deleted.
 - The panel can be docked in the IDE; its layout is saved with the desktop.
@@ -43,10 +45,12 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 |---|---|
 | ![SQL tab: a query that ran 6 times in a row, with its parameters](docs/screenshots/en/sql.png) | ![Backend tab: a POST request with its response shown as a collapsible tree](docs/screenshots/en/backend.png) |
 | **SQL**: repeated queries are flagged; the details show the parameters. | **Backend**: HTTP requests with status, duration, request and response. |
-| ![Timeline tab: requests grouped per action, running one after another](docs/screenshots/en/timeline.png) | ![Memory tab: class instance counts compared between two counts](docs/screenshots/en/memory.png) |
-| **Timeline**: requests grouped per action; stairs mean they ran one after another. | **Memory**: count objects twice and see which classes keep growing. |
-| ![Measurements tab: two measurements compared metric by metric](docs/screenshots/en/measurements.png) | ![HTML report: summary, computer details and the comparison](docs/screenshots/en/report.png) |
-| **Measurements**: measure an action twice and compare. | **HTML report**: everything in one file to share. |
+| ![Timeline tab: requests grouped per action, running one after another](docs/screenshots/en/timeline.png) | ![Measurements tab: two measurements compared metric by metric](docs/screenshots/en/measurements.png) |
+| **Timeline**: requests grouped per action; stairs mean they ran one after another. | **Measurements**: measure an action twice and compare. |
+| ![Memory tab: a growing class selected and the classes that hold its objects listed below](docs/screenshots/en/memory.png) | ![Memory tab with the graphs folded into a strip: the lines that created the living objects of the watched class](docs/screenshots/en/creators.png) |
+| **Memory, who holds it**: count objects twice to see which classes keep growing, then ask who holds them. | **Memory, who creates it**: the lines of your code that created the objects still alive. The graphs are folded into the compact strip here. |
+| ![HTML report: summary, computer details and the comparison](docs/screenshots/en/report.png) | |
+| **HTML report**: everything in one file to share. | |
 
 The screenshots were taken with a small demo program that talks to a local test API and an in-memory SQLite database.
 
@@ -181,13 +185,15 @@ Translations live in `BarutAliDiag.Lang.pas`: the English texts are the keys, an
 | `BarutAliDiag.Freeze` | Thread that checks whether the program responds |
 | `BarutAliDiag.Stack` | Reads the main thread's call stack from outside (32 and 64 bit) |
 | `BarutAliDiag.Hotspot` | Turns the sampled stacks into code lines and builds a tree by duration |
-| `BarutAliDiag.Heap` | Counts the objects in the program's memory from outside and compares counts |
+| `BarutAliDiag.Heap` | Counts the objects in the program's memory from outside, compares counts and searches who holds the objects of a class |
+| `BarutAliDiag.Alloc` | Reads the creation stacks recorded by `DiagAgent.Alloc` and groups the living objects by the line that created them |
 | `BarutAliDiag.Measure` | Measurement values and comparing two measurements |
 | `BarutAliDiag.Report` | HTML report writer; look in `report/report.css`, script in `report/report.js`. Both are embedded in the package; regenerate `DiagToolIcons.res` after changing them |
 | `BarutAliDiag.PcInfo` | Computer and Delphi version details for the report |
 | `BarutAliDiag.Icons` | Button icons; SVGs under `icons/buttons`, after changing them run `brcc32 -foDiagToolIcons.res DiagToolIcons.rc` |
 | `BarutAliDiag.Sampler` | Samples the PID with GetProcessTimes / GetProcessMemoryInfo |
-| `BarutAliDiag.Graph` | Graphs and counter tiles drawn with Skia |
+| `BarutAliDiag.Graph` | Graphs, counter tiles and the compact strip drawn with Skia |
+| `BarutAliDiag.Timeline` | Request timeline of the Timeline tab |
 | `BarutAliDiag.Form` | Dockable panel (graphs, event, Backend, SQL and measurement lists) |
 | `BarutAliDiag.PipeServer` | Listens for entries from the agents; several clients can connect |
 | `BarutAliDiag.Json` | Indents the JSON in the Backend details or parses it for the tree view, also when the agent cut the body short; tidies the request lines |
@@ -205,7 +211,6 @@ Translations live in `BarutAliDiag.Lang.pas`: the English texts are the keys, an
 
 ## Roadmap
 
-- Who created or holds the objects of a growing class
 - A sampling profiler that also works outside freezes
 
 ## Contributing

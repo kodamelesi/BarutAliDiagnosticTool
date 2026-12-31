@@ -1920,7 +1920,9 @@ begin
     function(AAddress: UInt64; out AFrame: TCreatorFrame): Boolean
     begin
       AFrame := Default(TCreatorFrame);
-      Result := FHotspots.OwnPlace(AAddress, AFrame.FileName, AFrame.Line, AFrame.Routine);
+      // ajan, projenin arama yolundan derlendiyse kendi satirlari da 'programin' sayilir
+      Result := FHotspots.OwnPlace(AAddress, AFrame.FileName, AFrame.Line, AFrame.Routine) and
+        not SameText(ExtractFileName(AFrame.FileName), 'DiagAgent.Alloc.pas');
     end, FCreators.Unknown);
   FCreatorRecs := nil;
   FCreatorAddrs := nil;

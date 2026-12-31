@@ -1,7 +1,8 @@
 ﻿unit ShotDriver.Main;
 { Screenshot driver. A design-time package that update-screenshots.ps1 loads
   into a temporary IDE profile only. It opens the panel, runs the OrderDesk
-  demo under the debugger, takes measurements and heap counts, saves a picture
+  demo under the debugger, takes measurements and heap counts, asks who holds and who creates the
+  growing class, saves a picture
   of every tab and the HTML report, then closes the IDE.
   Settings come from driver.cfg next to the package (Out, Exe, Wait). }
 interface
@@ -17,7 +18,7 @@ type
   private
     FTimer: TTimer;
     FState, FWait, FTicks, FPhase: Integer;
-    FRunTick, NextAt: UInt64;
+    FRunTick, NextAt, FWaitUntil: UInt64;
     FBusy: Boolean;
     FOut, FExe: string;
     procedure Tick(Sender: TObject);
@@ -57,7 +58,7 @@ begin
   NextAt := 20;
   if FWait < 60 then
   begin
-    FPhase := 8; // quick run: pictures only, no measurements or heap counts
+    FPhase := 10; // quick run: pictures only, no measurements or heap counts
     NextAt := FWait;
   end;
   Log('driver loaded');
@@ -130,6 +131,21 @@ begin
   P := MakeLParam(MulDiv(200, AControl.CurrentPPI, 96), MulDiv(Y, AControl.CurrentPPI, 96));
   AControl.Perform(WM_LBUTTONDOWN, MK_LBUTTON, P);
   AControl.Perform(WM_LBUTTONUP, 0, P);
+end;
+
+function SelectClass(F: TBarutAliDiagToolForm; const AName: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  for i := 0 to F.lvHeap.Items.Count - 1 do
+    if F.lvHeap.Items[i].Caption = AName then
+    begin
+      F.lvHeap.Items[i].Selected := True;
+      F.lvHeap.Items[i].Focused := True;
+      F.lvHeap.Items[i].MakeVisible(False);
+      Exit(True);
+    end;
 end;
 
 procedure TDriver.Show(ATab: TTabSheet);
@@ -211,10 +227,42 @@ begin
           2: begin Show(F.tsHeap); F.btnHeap.Click; NextAt := 85; end;
           3: begin F.btnMark.Click; NextAt := 100; end;  // measurement 2 starts
           4: begin F.btnHeap.Click; NextAt := 116; end;
-          5: begin Show(F.tsHeap); Log('heap rows ' + IntToStr(F.lvHeap.Items.Count) + ' ' + F.lvHeap.Parent.ClassName); NextAt := 118; end;
-          6: begin if not Capture('memory.png') then Exit; NextAt := 150; end;
+          5: // watch who creates TOrderLine, then search who holds it
+            begin
+              Show(F.tsHeap);
+              Log('heap rows ' + IntToStr(F.lvHeap.Items.Count) + ' ' + F.lvHeap.Parent.ClassName);
+              Log('class selected ' + BoolToStr(SelectClass(F, 'TOrderLine'), True));
+              F.btnCreators.Click;
+              F.btnHolders.Click;
+              NextAt := 118;
+            end;
+          6:
+            begin
+              if (F.lvHolders.Items.Count = 0) and (Sec < 140) then Exit;
+              Log('holder rows ' + IntToStr(F.lvHolders.Items.Count));
+              if not Capture('memory.png') then Exit;
+              NextAt := 150;
+            end;
           7: begin F.btnMark.Click; NextAt := 156; end;  // measurement 2 ends
-          8:
+          8: // the lines that created the TOrderLine objects since phase 5; graphs folded
+            begin
+              Show(F.tsHeap);
+              SelectClass(F, 'TOrderLine');
+              F.btnCreators.Click;
+              F.btnFold.Click;
+              F.pnlCreators.Height := MulDiv(300, F.CurrentPPI, 96);
+              NextAt := Sec + 3;
+              FWaitUntil := Sec + 20;
+            end;
+          9:
+            begin
+              if (F.lvCreators.Items.Count = 0) and (Sec < FWaitUntil) then Exit;
+              Log('creator rows ' + IntToStr(F.lvCreators.Items.Count));
+              if not Capture('creators.png') then Exit;
+              F.btnFold.Click;
+              NextAt := Sec + 1;
+            end;
+          10:
             begin
               Show(F.tsEvents);
               Found := -1;
@@ -235,8 +283,8 @@ begin
               end;
               NextAt := Sec + 4;
             end;
-          9: begin Log('hot rows ' + IntToStr(F.lvHot.Items.Count)); if not Capture('overview.png') then Exit; NextAt := Sec + 1; end;
-          10:
+          11: begin Log('hot rows ' + IntToStr(F.lvHot.Items.Count)); if not Capture('overview.png') then Exit; NextAt := Sec + 1; end;
+          12:
             begin
               Show(F.tsBackend);
               F.pnlDetail.Height := MulDiv(330, F.CurrentPPI, 96);
@@ -263,8 +311,8 @@ begin
                 end;
               NextAt := Sec + 2;
             end;
-          11: begin if not Capture('backend.png') then Exit; NextAt := Sec + 1; end;
-          12:
+          13: begin if not Capture('backend.png') then Exit; NextAt := Sec + 1; end;
+          14:
             begin
               Show(F.tsSql);
               Found := -1;
@@ -282,10 +330,10 @@ begin
               end;
               NextAt := Sec + 2;
             end;
-          13: begin if not Capture('sql.png') then Exit; NextAt := Sec + 1; end;
-          14: begin Show(F.tsTimeline); NextAt := Sec + 2; end;
-          15: begin if not Capture('timeline.png') then Exit; NextAt := Sec + 1; end;
-          16:
+          15: begin if not Capture('sql.png') then Exit; NextAt := Sec + 1; end;
+          16: begin Show(F.tsTimeline); NextAt := Sec + 2; end;
+          17: begin if not Capture('timeline.png') then Exit; NextAt := Sec + 1; end;
+          18:
             begin
               Show(F.tsMeasure);
               Log('measure rows ' + IntToStr(F.lvMeasure.Items.Count));
@@ -293,8 +341,8 @@ begin
                 F.lvMeasure.Items[i].Selected := True;
               NextAt := Sec + 2;
             end;
-          17: begin if not Capture('measurements.png') then Exit; NextAt := Sec + 1; end;
-          18:
+          19: begin if not Capture('measurements.png') then Exit; NextAt := Sec + 1; end;
+          20:
             begin
               F.SaveReport(FOut + '\report.html');
               Log('report saved');

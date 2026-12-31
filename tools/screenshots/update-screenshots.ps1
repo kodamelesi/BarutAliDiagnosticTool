@@ -1,6 +1,6 @@
 <#
   Refreshes docs\screenshots\<lang>\*.png: overview, backend, sql, timeline,
-  memory, measurements and report.
+  memory, creators, measurements and report.
 
   What it does, for each language:
     1. builds the package (Win32, Debug) and the screenshot driver into a temp folder,
@@ -19,7 +19,7 @@
 
   Usage:  powershell -ExecutionPolicy Bypass -File tools\screenshots\update-screenshots.ps1 [-Lang en,tr] [-Quick]
     -Quick  skips the measurements and heap counts (about one minute); the
-            memory picture is not taken and the others are less complete.
+            memory and creators pictures are not taken and the others are less complete.
             For trying the script, not for publishing.
 #>
 param([string[]]$Lang = @('en', 'tr'), [switch]$Quick)
@@ -29,7 +29,7 @@ $Root = (Resolve-Path (Join-Path $Here '..\..')).Path
 $IdeProfile = 'BDSShots'
 $Work = Join-Path $env:TEMP 'barutali-screenshots'
 $Pictures = 'overview', 'backend', 'sql', 'timeline', 'measurements'
-if (-not $Quick) { $Pictures += 'memory' }
+if (-not $Quick) { $Pictures += 'memory', 'creators' }
 
 $Bds = (Get-ItemProperty 'HKCU:\Software\Embarcadero\BDS\37.0' -ErrorAction SilentlyContinue).RootDir
 if (-not $Bds) { $Bds = 'C:\Program Files (x86)\Embarcadero\Studio\37.0' }

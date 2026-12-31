@@ -2,7 +2,7 @@
 
 [English](README.md) | Türkçe
 
-Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama paneli. Debug edilen programın CPU, bellek ve kaynak kullanımını, donmaları ve nerede donduğunu, exception'ları, bellekte artan sınıfları, HTTP isteklerini ve SQL sorgularını tek panelde gösterir.
+Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama paneli. Debug edilen programın CPU, bellek ve kaynak kullanımını, donmaları ve nerede donduğunu, exception'ları, bellekte artan sınıfları ve nesnelerini kimin tuttuğunu, kimin oluşturduğunu, HTTP isteklerini ve SQL sorgularını tek panelde gösterir.
 
 ![BarutAli Diagnostic Tool: CPU ve bellek grafikleri, Olaylar sekmesinde seçili bir donma ve zamanın geçtiği kod satırları](docs/screenshots/tr/overview.png)
 
@@ -16,7 +16,7 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 - **Renk açıklaması**: Grafiklerin altındaki satır işaretlerin anlamını gösterir; fareyi üzerine getirince sınırlar da yazar.
 - **Grafik noktaları**: Yavaş veya tekrarlayan kayıtlar turuncu, hatalı HTTP ve SQL kayıtları ile exception'lar kırmızı noktayla grafikte görünür. Fareyi noktaya getirince kaydın özeti çıkar; aynı saniyedekiler tek noktada birleşir (`+2` gibi). Nokta, kaydın panele geldiği, yani isteğin bittiği andır.
 - **Çizelge sekmesi**: HTTP isteklerinin zaman çizelgesi. Yarım saniyeden uzun ara vermeden gelen istekler tek grupta toplanır; bu genelde tek bir işlemdir (form açmak gibi). Basamak gibi sağa kayan çubuklar sırayla, alt alta duranlar aynı anda gitmiştir. Sırayla gitmek 200 ms veya daha fazla süre eklediyse grubun başlığı turuncu olur; istek bir öncekinin cevabına bağlı olabilir, her sıra hata değildir. Fareyi üzerine getirince ayrıntı görünür, çift tıklayınca istek Backend sekmesinde açılır. Arama kutusu çizelgeyi de süzer.
-- **Backend ayrıntısı**: listeden bir istek seçince altta isteğin gövdesi ve başlıkları ile yanıt görünür. JSON girintili yazılır; üstte yanıtın boyutu ve en uzun listenin kayıt sayısı durur. "Ağaç görünümü" kutusu işaretlenince aynı kayıt, açılıp kapanan satırlar olarak çizilir: üstte metod, adres ve durum kartı, değerler türüne göre renkli, kapalı nesnelerin ilk alanları satırında. Satıra tıklamak açar/kapatır, ok tuşları gezdirir, Ctrl+C seçili satırı kopyalar; sağ tık menüsünden değer ya da düğümün JSON'u (Ctrl+Shift+C) kopyalanır, tüm düğümler açılıp kapatılır. Ayrıntının üstündeki arama kutusu istek ve yanıtta arar: geçen satırlar işaretlenir, kapalı düğümün içindeki eşleşme açılır, Enter sonrakine, Shift+Enter öncekine gider. "cURL" düğmesi ya da listedeki sağ tık menüsü seçili isteği cURL komutu (bash) olarak kopyalar; ajanın gizlediği değerler komutta `***` olarak kalır. **Karşılaştırma**: listede Ctrl ile iki istek seçince ya da sağ tık menüsünden "Önceki yanıtla karşılaştır" deyince (aynı adrese giden bir önceki istek bulunur) ayrıntıda yalnız farklı olan yerler görünür: değişen değerler eskisi ve yenisiyle turuncu, eklenenler yeşil, silinenler kırmızı; üstte iki isteğin saati, durumu ve süresi durur. İsteğin gövdesi ve parametreleri de karşılaştırılır. Nesnelerde alan sırası önemsizdir; listeler sırayla, bütün elemanlar tekil bir `id` alanı taşıyorsa `id`'ye göre eşleştirilir. JSON olmayan gövdelerde yalnız bir tarafta bulunan satırlar gösterilir. Ajan 32.000 karakterden uzun gövdeleri kırpar; gelen kısım yine biçimlendirilir ve sonuna `... (kırpıldı)` yazılır.
+- **Backend ayrıntısı**: listeden bir istek seçince altta isteğin gövdesi ve başlıkları ile yanıt görünür. JSON girintili yazılır; üstte yanıtın boyutu ve en uzun listenin kayıt sayısı durur. "Ağaç görünümü" kutusu işaretlenince aynı kayıt, açılıp kapanan satırlar olarak çizilir: üstte metod, adres ve durum kartı, değerler türüne göre renkli, kapalı nesnelerin ilk alanları satırında. Satıra tıklamak açar/kapatır, ok tuşları gezdirir, Ctrl+C seçili satırı kopyalar; sağ tık menüsünden değer ya da düğümün JSON'u (Ctrl+Shift+C) kopyalanır, tüm düğümler açılıp kapatılır. Ayrıntının üstündeki arama kutusu istek ve yanıtta arar: geçen satırlar işaretlenir, kapalı düğümün içindeki eşleşme açılır, Enter sonrakine, Shift+Enter öncekine gider. "cURL" düğmesi ya da listedeki sağ tık menüsü seçili isteği cURL komutu (bash) olarak kopyalar; ajanın gizlediği değerler komutta `***` olarak kalır. **Karşılaştırma**: listede Ctrl ile iki istek seçince ya da sağ tık menüsünden "Önceki yanıtla karşılaştır" deyince (aynı adrese giden bir önceki istek bulunur) ayrıntıda yalnız farklı olan yerler görünür: değişen değerler eskisi ve yenisiyle turuncu, eklenenler yeşil, silinenler kırmızı; üstte iki isteğin saati, durumu ve süresi durur. İsteğin gövdesi ve parametreleri de karşılaştırılır. Nesnelerde alan sırası önemsizdir; listeler sırayla, bütün elemanlar tekil bir `id` alanı taşıyorsa `id`'ye göre eşleştirilir. JSON olmayan gövdelerde yalnız bir tarafta bulunan satırlar gösterilir. Ajan 32.000 karakterden uzun gövdeleri kırpar; gelen kısım yine biçimlendirilir ve ayrıntıda gövdenin tam uzunluğu yazar (`ilk 32.000 (kırpıldı, tamamı 91.591 karakter)`).
 - **Donma tespiti**: Program seçilen süreden (250 ms, 500 ms veya 1 sn; Olaylar sekmesindeki kutu) uzun yanıt vermezse Olaylar'a süresiyle yazılır, grafikte kırmızı şeritle işaretlenir. Yanında programın işlem mi yaptığı yoksa beklediği mi (ana iş parçacığının CPU'su) ve o sırada süren en uzun HTTP isteği ile sorgu görünür. Programa kod eklenmez. Açılış ve breakpoint, adımlama, exception duruşları sayılmaz; Delphi'nin kendisi o sırada takıldıysa ve kalan süre sınırın altındaysa donma da yazılmaz.
 - **Donmanın yeri**: Program yanıt vermezken ana iş parçacığının çağrı yığını saniyede yaklaşık 15 kez okunur. Olaylar'da donma satırını seçince altta programın kendi satırları, süreleri ve yüzdeleriyle ağaç halinde görünür; "İçeride" sütunu en içteki satırın o sırada neyi beklediğini gösterir. Çift tıklayınca kod açılır. Satırlar, donma bittikten birkaç saniye sonra gelir.
   - Süreler örneklemeyle bulunur, yaklaşıktır; toplamın %5'inden kısa satırlar gösterilmez.
@@ -27,10 +27,12 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 - **Bellek sekmesi**: "Nesneleri say" programın belleğindeki nesneleri sınıfına göre sayar; adet, kapladığı yer ve sayımlar arasındaki fark görünür. Sızıntı ararken işlemi bir kez yapıp sayın (ilk seferde önbellekler dolar), sonra işlemi tekrarlayıp yeniden sayın. Son üç sayımın her birinde artan sınıflar turuncu olur ve başa gelir. Çift tıklayınca sınıfın kodu açılır (birim açık projedeyse).
   - Programa kod eklenmez, program durdurulmaz. Program o sırada çalışıyorsa sayı birkaç nesne sapabilir.
   - Boyut yalnız nesnenin kendi bloğudur; nesnenin tuttuğu metin ve diziler ayrı satırlarda toplanır. Artış her zaman sızıntı değildir, önbellek de artar.
-  - Nesneyi kimin oluşturduğunu veya tuttuğunu göstermez.
+  - **Kim tutuyor?**: bir sınıfı seçip düğmeye basın; panel programın belleğinde o sınıfın nesnelerini gösteren nesneleri arar ve sınıfına göre listeler: nasıl tuttuğu (alan, liste / dizi, interface), kaç tutan ve kaç başvuru olduğu. Listenin üstündeki not kaç nesne için tutan bulunamadığını söyler; bunlar sızmıştır ya da yalnızca yerel bir değişkendedir. "(karşılıklı)" yazan satırlar seçilen nesnenin de gösterdiği nesnelerdir, çoğu kendi parçasıdır; onu yaşatmadıkları için listenin sonunda dururlar. Bunun için de programa kod eklenmez.
+  - **Kim oluşturuyor?**: programda `DiagAgent.Alloc` birimi gerekir, bkz. [Ajanlar](#ajanlar). Bir sınıfı seçip düğmeye basınca izleme başlar; şüphelendiğiniz işlemi programda yapın, sonra "Oluşturanları göster"e basın: izleme başladıktan sonra oluşturulup hâlâ yaşayan nesneler, onları oluşturan kod satırına göre ve o satırı çağıranlarla birlikte listelenir. Çift tıklayınca kod açılır. Bu arada serbest bırakılan nesneler listeye girmez; kalanlar işlemin geride bıraktıklarıdır. Nesne başına 62 yığın çerçevesi saklanır; RTTI ve JSON kütüphanelerinin içinden kendi kodunuza ulaşmaya yeter.
   - Delphi'nin kendi bellek yöneticisi gerekir. 32 bit Delphi, 64 bit programı sayamaz; 64 bit Delphi ikisini de sayar.
 - **SQL sekmesi**: Uygulamanın (UniDAC, FireDAC, ADO) ve yerelde çalışan API'nin (Prisma, mssql) sorguları; süre, satır sayısı, parametreler ve hata. Seçilen süre ve üstü (100 ms ile 5 sn arası, varsayılan 500 ms; filtre satırındaki "Yavaş" kutusu) yavaş sayılır. Aynı sorgu 1 saniyeden kısa aralıklarla 5 kez çalışırsa `×5` diye işaretlenir ve Olaylar'a yazılır. Ajan eklenmesi gerekir, aşağıya bakın.
 - **Arama ve filtre**: Olaylar, Backend, SQL, Hatalar ve Bellek listelerinde arama; Backend'de yalnız hatalı veya yavaş istekler (sınır "Yavaş" kutusundan seçilir, varsayılan 1 sn), SQL'de yalnız hatalı, yavaş veya tekrarlayan sorgular.
+- **Dar görünüm**: durum satırının sağındaki ▲ düğmesi grafikleri ve sayaçları gizler, yerine tek satırlık bir şerit koyar: CPU, bellek, GDI, USER, handle ve thread; her birinin son değeri ve son bir dakikanın küçük grafiği. Yer listelere kalır. Şeride tıklayınca grafikler geri gelir; tercih hatırlanır.
 - **Duraklat / Temizle**: Duraklatılınca grafik ve listeler donar; bu sırada gelen kayıtlar "Devam et" ile listeye eklenir.
 - **Olay zaman çizelgesi**: Süreç başlama/bitme, breakpoint ekleme/silme olayları.
 - Panel IDE'ye dock edilebilir; yerleşimi desktop ile birlikte saklanır.
@@ -43,10 +45,12 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 |---|---|
 | ![SQL sekmesi: arka arkaya 6 kez çalışan bir sorgu ve parametreleri](docs/screenshots/tr/sql.png) | ![Backend sekmesi: bir POST isteği ve ağaç görünümünde yanıtı](docs/screenshots/tr/backend.png) |
 | **SQL**: tekrarlanan sorgular işaretlenir; ayrıntıda parametreler görünür. | **Backend**: HTTP istekleri durum, süre, istek ve yanıtla. |
-| ![Çizelge sekmesi: işlem başına gruplanmış, sırayla çalışan istekler](docs/screenshots/tr/timeline.png) | ![Bellek sekmesi: iki sayım arasında sınıf nesne sayıları](docs/screenshots/tr/memory.png) |
-| **Çizelge**: istekler işlem başına gruplanır; merdiven, sırayla çalıştıklarını gösterir. | **Bellek**: nesneleri iki kez sayın, hangi sınıfların büyüdüğünü görün. |
-| ![Ölçümler sekmesi: iki ölçüm ölçü ölçü karşılaştırılmış](docs/screenshots/tr/measurements.png) | ![HTML rapor: özet, bilgisayar bilgileri ve karşılaştırma](docs/screenshots/tr/report.png) |
-| **Ölçümler**: bir işlemi iki kez ölçün ve karşılaştırın. | **HTML rapor**: hepsi paylaşılabilir tek bir dosyada. |
+| ![Çizelge sekmesi: işlem başına gruplanmış, sırayla çalışan istekler](docs/screenshots/tr/timeline.png) | ![Ölçümler sekmesi: iki ölçüm ölçü ölçü karşılaştırılmış](docs/screenshots/tr/measurements.png) |
+| **Çizelge**: istekler işlem başına gruplanır; merdiven, sırayla çalıştıklarını gösterir. | **Ölçümler**: bir işlemi iki kez ölçün ve karşılaştırın. |
+| ![Bellek sekmesi: artan bir sınıf seçili, altında nesnelerini tutan sınıflar](docs/screenshots/tr/memory.png) | ![Grafikler şeride katlanmış Bellek sekmesi: izlenen sınıfın yaşayan nesnelerini oluşturan satırlar](docs/screenshots/tr/creators.png) |
+| **Bellek, kim tutuyor**: nesneleri iki kez sayıp hangi sınıfların büyüdüğünü görün, sonra kimin tuttuğunu sorun. | **Bellek, kim oluşturuyor**: hâlâ yaşayan nesneleri oluşturan kod satırları. Burada grafikler dar görünümdeki şeride katlanmış. |
+| ![HTML rapor: özet, bilgisayar bilgileri ve karşılaştırma](docs/screenshots/tr/report.png) | |
+| **HTML rapor**: hepsi paylaşılabilir tek bir dosyada. | |
 
 Ekran görüntüleri, yerel bir test API'si ve bellekteki bir SQLite veritabanıyla çalışan küçük bir demo programla alındı.
 
@@ -171,13 +175,15 @@ Panel, `\.\pipe\BarutAliDiagToolQuery-<IDE PID>` adlı bir kanaldan yanıt verir
 | `BarutAliDiag.Freeze` | Programın yanıt verip vermediğini ölçen iş parçacığı |
 | `BarutAliDiag.Stack` | Ana iş parçacığının çağrı yığınını dışarıdan okur (32 ve 64 bit) |
 | `BarutAliDiag.Hotspot` | Okunan yığınları kod satırlarına çevirir, süreye göre ağaç yapar |
-| `BarutAliDiag.Heap` | Programın belleğindeki nesneleri dışarıdan sayar, sayımları karşılaştırır |
+| `BarutAliDiag.Heap` | Programın belleğindeki nesneleri dışarıdan sayar, sayımları karşılaştırır, bir sınıfın nesnelerini kimin tuttuğunu arar |
+| `BarutAliDiag.Alloc` | `DiagAgent.Alloc` biriminin kaydettiği oluşturulma yığınlarını okur, yaşayan nesneleri oluşturan satıra göre gruplar |
 | `BarutAliDiag.Measure` | Ölçüm değerleri ve iki ölçümün karşılaştırılması |
 | `BarutAliDiag.Report` | HTML rapor yazıcısı; görünüşü `report/report.css`, betiği `report/report.js`. Pakete gömülürler, değişince `DiagToolIcons.res` yeniden üretilir |
 | `BarutAliDiag.PcInfo` | Rapordaki bilgisayar ve Delphi sürümü bilgileri |
 | `BarutAliDiag.Icons` | Düğme ikonları; SVG'ler `icons/buttons` altında, değişince `brcc32 -foDiagToolIcons.res DiagToolIcons.rc` |
 | `BarutAliDiag.Sampler` | GetProcessTimes / GetProcessMemoryInfo ile PID örnekleme |
-| `BarutAliDiag.Graph` | Skia ile çizilen grafik ve sayaç kartları |
+| `BarutAliDiag.Graph` | Skia ile çizilen grafikler, sayaç kartları ve dar görünüm şeridi |
+| `BarutAliDiag.Timeline` | Çizelge sekmesindeki istek çizelgesi |
 | `BarutAliDiag.Form` | Dockable panel (grafikler, olay, Backend, SQL ve ölçüm listeleri) |
 | `BarutAliDiag.PipeServer` | Ajanlardan gelen kayıtları dinler, birden çok istemci bağlanabilir |
 | `BarutAliDiag.Json` | Backend ayrıntısındaki JSON'u girintiler ya da ağaç görünümü için ayrıştırır, ajan gövdeyi kırpmış olsa da; istek satırlarını sadeleştirir |
@@ -204,7 +210,6 @@ HKEY_CURRENT_USER\Software\Embarcadero\BDS\37.0\BarutAliDiagTool
 
 ## Yol haritası
 
-- Artan sınıfın nesnelerini kimin oluşturduğu veya tuttuğu
 - Donma dışında da çalışan örneklemeli profiler
 
 ## Katkı
