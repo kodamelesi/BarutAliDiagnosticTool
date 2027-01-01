@@ -14,7 +14,7 @@
 interface
 
 uses
-  Winapi.Windows, System.SysUtils;
+  Winapi.Windows, System.SysUtils, System.Generics.Collections;
 
 type
   TModuleRange = record
@@ -46,6 +46,9 @@ type
     FStackSize: NativeUInt;
     FContext: TBytes;
     FRefreshed: Boolean;             // bu okumada modul listesi yenilendi
+    FSelfs: TArray<UInt64>;          // son okumada her cercevenin ilk parametre yuvasi
+    FSpills: TDictionary<UInt64, Boolean>; // yordam basi -> Self'i yuvasina yaziyor
+    FVmts: TDictionary<UInt64, Boolean>;   // adres -> gecerli sinif
     function ReadMem(AAddress: UInt64; ABuffer: Pointer; ASize: NativeUInt): Boolean;
     function StackValue(AAddress: UInt64; out AValue: UInt64): Boolean;
     procedure LoadModules;
@@ -66,6 +69,20 @@ type
     destructor Destroy; override;
     { En icteki adres basta. Bos: okunamadi }
     function Capture: TArray<UInt64>;
+    { Ayni surecin baska bir is parcaciginin yigini. AThread, OpenForCapture ile
+      acilmis olmalidir }
+    function CaptureThread(AThread: THandle): TArray<UInt64>;
+    class function OpenForCapture(AThreadId: Cardinal): THandle; static;
+    { Son okumada her cercevenin ilk parametre yuvasindaki deger (64 bit program;
+      degilse bos). Metotlarda, yordam Self'i oraya yaziyorsa nesnenin adresidir }
+    property LastSelfs: TArray<UInt64> read FSelfs;
+    { AStart ile baslayan yordam Self'i yuvasina yaziyorsa (optimizasyonsuz
+      derlenmis Delphi metodu) ve ASelf gecerli bir nesneyse sinifinin adresi;
+      degilse 0. Sinif, yordamin sinifindan turuyor mu diye ayrica bakilmalidir }
+    function ClassAt(ASelf, AStart: UInt64): UInt64;
+    { Sinifin adi ve atasi (yoksa 0) }
+    function ClassInfo(AVmt: UInt64; out AName: string; out AParent: UInt64): Boolean;
+    function VmtShift(AVmt: UInt64): Integer;
     function Supported: Boolean;
     { Yordamin ilk adresi; bilinmiyorsa 0 (32 bit program her zaman) }
     function RoutineStart(AAddress: UInt64): UInt64;
@@ -80,13 +97,19 @@ function IsSystemAddress(const ARanges: TModuleRanges; AAddress: UInt64): Boolea
 { Adres bir Windows kitapliginin disa actigi yordamin icindeyse yordamin adi
   (PeekMessageW gibi); bilinmiyorsa bos. Kitaplik bu surecte de ayni adreste
   yuklu olmalidir: Windows kitapliklari ayni bit genisligindeki sureclerde
-  ayni adrestedir. Yalniz ana is parcacigindan cagrilir. }
-function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
+  ayni adrestedir. Yalniz ana is parcacigindan cagrilir.
+  AExact (64 bit program: yordam baslangiclari bilinir): ad yalniz adresin
+  bulundugu yordamin kendi adiysa verilir. AStart o yordamin ilk adresidir; 0 ise
+  (cozme bilgisi olmayan kisa yordam) adres addan en cok birkac komut uzakta
+  olmalidir. Boylece disa acilmayan ic yordamlar, kendilerinden onceki ilgisiz
+  bir adla gorunmez. }
+function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64;
+  AStart: UInt64 = 0; AExact: Boolean = False): string;
 
 implementation
 
 uses
-  System.Math, System.Generics.Collections, System.Generics.Defaults,
+  System.Math, System.Generics.Defaults,
   Winapi.PsAPI;
 
 const
@@ -201,12 +224,15 @@ begin
   end;
 end;
 
-function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64): string;
+function ApiNameOf(const ARanges: TModuleRanges; AAddress: UInt64;
+  AStart: UInt64; AExact: Boolean): string;
+const
+  LEAF_BYTES = $40;
 var
   i, L, H, M: Integer;
   Module: HMODULE;
   List: TArray<TExport>;
-  Rva: UInt64;
+  Rva, Base: UInt64;
 begin
   Result := '';
   i := IndexOfRange(ARanges, AAddress);
@@ -222,7 +248,8 @@ begin
     List := LoadExports(Module);
     ExportLists.Add(Module, List);
   end;
-  Rva := AAddress - ARanges[i].Base;
+  Base := ARanges[i].Base;
+  Rva := AAddress - Base;
   L := 0;
   H := High(List);
   M := -1;
@@ -237,8 +264,21 @@ begin
     else
       H := i - 1;
   end;
-  if (M >= 0) and (Rva - List[M].Rva < MAX_API_BYTES) then
-    Result := List[M].Name;
+  if M < 0 then
+    Exit;
+  if AExact then
+  begin
+    if AStart <> 0 then
+    begin
+      if (AStart < Base) or (List[M].Rva <> AStart - Base) then
+        Exit;
+    end
+    else if Rva - List[M].Rva >= LEAF_BYTES then
+      Exit;
+  end
+  else if Rva - List[M].Rva >= MAX_API_BYTES then
+    Exit;
+  Result := List[M].Name;
 end;
 
 { TStackReader }
@@ -251,6 +291,8 @@ var
 {$ENDIF}
 begin
   inherited Create;
+  FSpills := TDictionary<UInt64, Boolean>.Create;
+  FVmts := TDictionary<UInt64, Boolean>.Create;
   FProcess := OpenProcess(PROCESS_QUERY_INFORMATION or PROCESS_VM_READ, False, APid);
   if FProcess = 0 then
     Exit;
@@ -277,7 +319,100 @@ begin
     CloseHandle(FThread);
   if FProcess <> 0 then
     CloseHandle(FProcess);
+  FVmts.Free;
+  FSpills.Free;
   inherited;
+end;
+
+const
+  // 64 bit Delphi sinif tablosundaki alanlar (System.pas: vmtSelfPtr, vmtClassName, vmtParent)
+  VMT_SELF = 176;
+  VMT_NAME = 112;
+  VMT_PARENT = 96;
+
+{ Win64 derleyicisi sinif tablosuna uc alan daha ekler (bkz. THeapWalker.ClassOf).
+  Once o duzene bakilir. Adres bir sinif degilse -1. }
+function TStackReader.VmtShift(AVmt: UInt64): Integer;
+var
+  V: UInt64;
+begin
+  if ReadMem(AVmt - VMT_SELF - 24, @V, 8) and (V = AVmt) then
+    Exit(24);
+  if ReadMem(AVmt - VMT_SELF, @V, 8) and (V = AVmt) then
+    Exit(0);
+  Result := -1;
+end;
+
+function TStackReader.ClassAt(ASelf, AStart: UInt64): UInt64;
+var
+  Code: array[0..191] of Byte;
+  Ok: Boolean;
+  i: Integer;
+  V: UInt64;
+begin
+  Result := 0;
+  if not FTarget64 or (ASelf < $10000) or (AStart = 0) then
+    Exit;
+  if not FSpills.TryGetValue(AStart, Ok) then
+  begin
+    { mov [rbp+n], rcx: giris kodunda Self'in cagiranin ayirdigi yuvaya yazilmasi.
+      Yonetilen yerel degiskeni cok olan yordamda once onlar sifirlanir, bu yuzden
+      genis bir aralik taranir; yanlis eslesmeyi sinifin soyu denetimi eler }
+    Ok := False;
+    if ReadMem(AStart, @Code, SizeOf(Code)) then
+      for i := 0 to High(Code) - 2 do
+        if (Code[i] = $48) and (Code[i + 1] = $89) and
+           ((Code[i + 2] = $4D) or (Code[i + 2] = $8D)) then
+        begin
+          Ok := True;
+          Break;
+        end;
+    FSpills.Add(AStart, Ok);
+  end;
+  if not Ok or not ReadMem(ASelf, @V, 8) or (V < $10000) then
+    Exit;
+  if not FVmts.TryGetValue(V, Ok) then
+  begin
+    // modul listesi burada yenilenmez: yuvadaki degerlerin cogu nesne degildir
+    Ok := (IndexOfRange(FRanges, V) >= 0) and (VmtShift(V) >= 0);
+    FVmts.Add(V, Ok);
+  end;
+  if Ok then
+    Result := V;
+end;
+
+function TStackReader.ClassInfo(AVmt: UInt64; out AName: string;
+  out AParent: UInt64): Boolean;
+var
+  P: UInt64;
+  Len: Byte;
+  Raw: RawByteString;
+  i, Shift: Integer;
+begin
+  AName := '';
+  AParent := 0;
+  Shift := VmtShift(AVmt);
+  if Shift < 0 then
+    Exit(False);
+  Result := ReadMem(AVmt - VMT_NAME - UInt64(Shift), @P, 8) and ReadMem(P, @Len, 1) and
+    (Len > 0);
+  if not Result then
+    Exit;
+  SetLength(Raw, Len);
+  Result := ReadMem(P + 1, @Raw[1], Len);
+  if not Result then
+    Exit;
+  // sinif adi olmayan bir sey okunduysa (denetim cevrilmez karakterde takilir) vazgecilir
+  for i := 1 to Len do
+    if Raw[i] < ' ' then
+      Exit(False);
+  AName := UTF8ToString(Raw);
+  Result := AName <> '';
+  if not Result then
+    Exit;
+  // vmtParent, atanin sinif adresini tutan yeri gosterir
+  if ReadMem(AVmt - VMT_PARENT - UInt64(Shift), @P, 8) and (P <> 0) then
+    ReadMem(P, @AParent, 8);
 end;
 
 function TStackReader.Supported: Boolean;
@@ -433,9 +568,32 @@ begin
   end;
 end;
 
+class function TStackReader.OpenForCapture(AThreadId: Cardinal): THandle;
+begin
+  Result := OpenThread($0002 or $0008 or $0040 {SUSPEND_RESUME, GET_CONTEXT,
+    QUERY_INFORMATION}, False, AThreadId);
+end;
+
+function TStackReader.CaptureThread(AThread: THandle): TArray<UInt64>;
+var
+  Own: THandle;
+begin
+  Result := nil;
+  if not Supported or (AThread = 0) then
+    Exit;
+  Own := FThread;
+  FThread := AThread;
+  try
+    Result := Capture;
+  finally
+    FThread := Own;
+  end;
+end;
+
 function TStackReader.Capture: TArray<UInt64>;
 begin
   Result := nil;
+  FSelfs := nil;
   if not Supported or not Snapshot then
     Exit;
   FRefreshed := False;
@@ -511,6 +669,7 @@ begin
     if (Module < 0) and (Depth > 1) then
       Break;
     Result := Result + [Pc];
+    FSelfs := FSelfs + [0];
     MachineFrame := False;
     { Cagridan sonraki adres bir sonraki yordamin basi olabilir }
     if (Module >= 0) and FindFunction(Module,
@@ -613,6 +772,9 @@ begin
     end;
     if not MachineFrame then
     begin
+      // donus adresinin hemen ustu: yordamin ilk parametresi icin ayrilan yuva
+      if StackValue(R[4] + 8, Value) then
+        FSelfs[High(FSelfs)] := Value;
       if not StackValue(R[4], Pc) then
         Break;
       Inc(R[4], 8);

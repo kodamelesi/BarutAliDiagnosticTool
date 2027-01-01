@@ -22,9 +22,16 @@ const
   FREEZE_MS = 1000; // varsayilan sinir
 
 type
+  TClassName = record
+    Vmt, Parent: UInt64;
+    Name: string;
+  end;
+
   TStackSample = record
     Stack: TArray<UInt64>;  // en icteki basta
     Starts: TArray<UInt64>; // yordamlarin ilk adresi; bilinmiyorsa 0
+    Selfs: TArray<UInt64>;  // yalniz ornek alinirken: cercevelerin ilk parametre yuvasi
+    Vmts: TArray<UInt64>;   // cercevedeki nesnenin sinifi (TFreeze.Classes); bilinmiyorsa 0 ya da bos
     Ms: Integer;
     CpuMs: Integer;         // is parcaciginin bu surede harcadigi islemci zamani; yalniz profilde
   end;
@@ -37,6 +44,7 @@ type
     Profile: Boolean;    // donma degil, olcum sirasinda alinan profil; sure bosta gecmeyen zamandir
     Samples: TArray<TStackSample>;
     Modules: TModuleRanges;
+    Classes: TArray<TClassName>; // orneklerde gecen siniflar ve atalari
     function DurationMs: Integer;
   end;
 

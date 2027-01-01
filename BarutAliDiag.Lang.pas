@@ -394,6 +394,32 @@ begin
   Add('(main program)', '(ana program)');
   Add('(outside own code)', '(kendi kodun dışında)');
   Add('Finding lines…', 'Satırlar bulunuyor…');
+  Add('Profile the measurement',
+    'Ölçümde profil al');
+  Add('Sample the other threads too',
+    'Diğer iş parçacıklarını da ölç');
+  Add('Sampling interval: 2 ms (detailed, slows the program a little)',
+    'Örnekleme aralığı: 2 ms (ayrıntılı, programı biraz yavaşlatır)');
+  Add('Sampling interval: 5 ms',
+    'Örnekleme aralığı: 5 ms');
+  Add('Sampling interval: 10 ms (recommended)',
+    'Örnekleme aralığı: 10 ms (önerilen)');
+  Add('Sampling interval: 20 ms (long measurement)',
+    'Örnekleme aralığı: 20 ms (uzun ölçüm)');
+  Add('The heaviest call chain below the selected row outside your own code (outermost first). Double-click opens the source',
+    'Seçili satırın altında, kendi kodun dışında en çok süre geçen çağrı zinciri (dıştan içe). Çift tıklayınca kaynağı açılır');
+  Add('Main thread',
+    'Ana iş parçacığı');
+  Add('Thread %d%s — ran for %.0n ms',
+    'İş parçacığı %d%s — %.0n ms çalıştı');
+  Add('Difference from measurement %d (main thread)',
+    'Ölçüm %d ile fark (ana iş parçacığı)');
+  Add('Diff (ms)',
+    'Fark (ms)');
+  Add('Measurement %d → %d: busy %.0n → %.0n ms. Each row is the time including its callees.',
+    'Ölçüm %d → %d: iş %.0n → %.0n ms. Her satır, çağırdıklarıyla birlikte geçen süredir.');
+  Add('Measurement %d, thread %d: seen running for %.0n ms, total processor time %.0n ms. Time it spent waiting is not in the tree.',
+    'Ölçüm %d, iş parçacığı %d: %.0n ms çalışırken görüldü, toplam işlemci %.0n ms. Beklediği süre ağaçta yoktur.');
   Add('%d%%', '%%%d');
   Add('The panel is locked until this finishes; a new measurement cannot start.',
     'Bitene kadar panel kilitli; yeni ölçüm başlatılamaz.');

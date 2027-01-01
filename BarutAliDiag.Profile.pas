@@ -18,7 +18,11 @@
   genisligindeyse bosta gecen sure ayrilamaz, agacta gorunur.
 
   Sonuc TFreeze olarak verilir: satira cevirme ve agac (BarutAliDiag.Hotspot)
-  donmalarla ortaktir. }
+  donmalarla ortaktir.
+
+  Istenirse surecin diger is parcaciklari da izlenir. Onlarin yigini yalniz son
+  araliklarinda islemci harcadilarsa okunur: bekleyen is parcacigi durdurulmaz,
+  agaclarinda yalniz calistiklari sure gorunur. }
 
 interface
 
@@ -30,6 +34,15 @@ const
   PROFILE_INTERVAL_MS = 10;
 
 type
+  { Arayuz disindaki bir is parcaciginin calistigi sure }
+  TThreadProfile = record
+    ThreadId: Cardinal;
+    Name: string;     // programin verdigi ad; yoksa bos
+    BusyMs: Integer;  // yigini okunan (islemci harcadigi) sure
+    CpuMs: Integer;   // olcum boyunca harcadigi islemci zamani
+    Freeze: TFreeze;
+  end;
+
   TProfileData = record
     Freeze: TFreeze;      // bosta gecmeyen ornekler; DurationMs = ActiveMs
     TotalMs: Integer;     // ornek alinabilen toplam sure
@@ -40,10 +53,27 @@ type
     Samples: Integer;     // okunan yigin sayisi
     Truncated: Boolean;   // sinir doldu, sonraki ornekler saklanmadi
     NoThread: Boolean;    // arayuz is parcacigi bulunamadi ya da okunamiyor
+    IntervalMs: Integer;  // ornekleme araligi
+    Threads: TArray<TThreadProfile>; // en cok calisan basta; izlenmediyse bos
   end;
 
   TProfiler = class(TThread)
+  private type
+    TOther = class
+      ThreadId: Cardinal;
+      Handle: THandle;
+      Cycles: UInt64;
+      CarryUs, CpuUs: Int64;
+      BusyMs: Integer;
+      LastBusy: Boolean;
+      Samples: TList<TStackSample>;
+      destructor Destroy; override;
+    end;
   private
+    FOtherThreads: Boolean;
+    FOthers: TObjectList<TOther>;
+    FOthersUs, FOthersFind: Int64;
+    FClasses: TDictionary<UInt64, TClassName>; // orneklerde gorulen siniflar ve atalari
     FPid: Cardinal;
     FInterval: Integer;
     FThreadId: Cardinal;
@@ -61,10 +91,14 @@ type
     function ThreadCpu100ns: Int64;
     function IsIdle(AAddress: UInt64): Boolean;
     procedure Take(ANowUs: Int64);
+    procedure FindClasses(var ASample: TStackSample);
+    procedure FindOthers;
+    procedure TakeOthers(ANowUs: Int64);
   protected
     procedure Execute; override;
   public
-    constructor Create(APid: Cardinal; AIntervalMs: Integer = PROFILE_INTERVAL_MS);
+    constructor Create(APid: Cardinal; AIntervalMs: Integer = PROFILE_INTERVAL_MS;
+      AOtherThreads: Boolean = False);
     destructor Destroy; override;
     { Durdurur, bekler ve toplananlari verir; bir kez cagrilir }
     function Finish: TProfileData;
@@ -73,7 +107,8 @@ type
 implementation
 
 uses
-  System.SysUtils, System.Diagnostics, System.Win.Registry, Winapi.MMSystem;
+  System.SysUtils, System.Diagnostics, System.Win.Registry, Winapi.MMSystem,
+  Winapi.TlHelp32, System.Generics.Defaults;
 
 const
   MAX_SAMPLES = 30000; // birbirinden farkli ardisik yigin
@@ -87,6 +122,11 @@ const
     olmayan yuksek cozunurluklu zamanlayici kullanilir ve aralik her seferinde
     rastgele bu kadar oynatilir. }
   JITTER_US = 4000;
+  OTHERS_FIND_US = 500000;   // yeni is parcaciklari bu aralikla aranir
+  OTHER_BUSY_PERCENT = 25;   // araligin en az bu kadarinda calistiysa yigini okunur
+  MAX_OTHER_SAMPLES = 8000;
+  MAX_THREADS = 8;           // sonuca giren is parcacigi sayisi
+  MIN_THREAD_MS = 10;
   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 2;
 
 function OpenThread(dwDesiredAccess: DWORD; bInheritHandle: BOOL;
@@ -115,7 +155,36 @@ begin
   Reg.Free;
 end;
 
-constructor TProfiler.Create(APid: Cardinal; AIntervalMs: Integer);
+destructor TProfiler.TOther.Destroy;
+begin
+  if Handle <> 0 then
+    CloseHandle(Handle);
+  Samples.Free;
+  inherited;
+end;
+
+{ Programin is parcacigina verdigi ad (NameThreadForDebugging); yoksa bos }
+function ThreadNameOf(AThread: THandle): string;
+type
+  TGetDescription = function(hThread: THandle; out Description: PWideChar): HRESULT; stdcall;
+var
+  Get: TGetDescription;
+  P: PWideChar;
+begin
+  Result := '';
+  @Get := GetProcAddress(GetModuleHandle(kernel32), 'GetThreadDescription');
+  if not Assigned(Get) then
+    Exit;
+  P := nil;
+  if Succeeded(Get(AThread, P)) and (P <> nil) then
+  begin
+    Result := P;
+    LocalFree(HLOCAL(P));
+  end;
+end;
+
+constructor TProfiler.Create(APid: Cardinal; AIntervalMs: Integer;
+  AOtherThreads: Boolean);
 const
   NAMES: array[0..2] of PAnsiChar = ('NtUserWaitMessage', 'NtUserGetMessage',
     'NtUserMsgWaitForMultipleObjectsEx');
@@ -130,6 +199,10 @@ begin
     FInterval := 1;
   FSamples := TList<TStackSample>.Create;
   FMhz := ProcessorMhz;
+  FData.IntervalMs := FInterval;
+  FOthers := TObjectList<TOther>.Create(True);
+  FClasses := TDictionary<UInt64, TClassName>.Create;
+  FOtherThreads := AOtherThreads and (FMhz > 0); // calisma, dongu sayacindan anlasilir
   Module := GetModuleHandle('win32u.dll');
   if Module <> 0 then
     for Name in NAMES do
@@ -146,6 +219,8 @@ begin
   Terminate;
   WaitForSingleObject(Handle, INFINITE); // TThread.WaitFor IDE'nin islerini araya sokar
   inherited;
+  FClasses.Free;
+  FOthers.Free;
   FReader.Free;
   if FThread <> 0 then
     CloseHandle(FThread);
@@ -153,6 +228,9 @@ begin
 end;
 
 function TProfiler.Finish: TProfileData;
+var
+  O: TOther;
+  T: TThreadProfile;
 begin
   Terminate;
   WaitForSingleObject(Handle, INFINITE);
@@ -164,10 +242,184 @@ begin
   FData.Freeze.StartTick := FStartTick;
   FData.Freeze.EndTick := FStartTick + UInt64(FData.ActiveMs);
   FData.Freeze.Samples := FSamples.ToArray;
+  FData.Freeze.Classes := FClasses.Values.ToArray;
   if FReader <> nil then
     FData.Freeze.Modules := FReader.Ranges;
   FSamples.Clear;
+  for O in FOthers do
+    if O.BusyMs >= MIN_THREAD_MS then
+    begin
+      T := Default(TThreadProfile);
+      T.ThreadId := O.ThreadId;
+      T.Name := ThreadNameOf(O.Handle);
+      T.BusyMs := O.BusyMs;
+      T.CpuMs := O.CpuUs div 1000;
+      T.Freeze.Profile := True;
+      T.Freeze.CpuPercent := -1;
+      T.Freeze.StartTick := FStartTick;
+      T.Freeze.EndTick := FStartTick + UInt64(O.BusyMs);
+      T.Freeze.Samples := O.Samples.ToArray;
+      T.Freeze.Modules := FData.Freeze.Modules;
+      T.Freeze.Classes := FData.Freeze.Classes;
+      FData.Threads := FData.Threads + [T];
+    end;
+  FOthers.Clear;
+  TArray.Sort<TThreadProfile>(FData.Threads, TComparer<TThreadProfile>.Construct(
+    function(const A, B: TThreadProfile): Integer
+    begin
+      Result := B.BusyMs - A.BusyMs;
+    end));
+  if Length(FData.Threads) > MAX_THREADS then
+    SetLength(FData.Threads, MAX_THREADS);
   Result := FData;
+end;
+
+{ Yeni ornegin cercevelerindeki nesnelerin sinifini bulur: temel siniftaki kod
+  calisirken hangi turetilmis sinifin nesnesi icin calistigi boylece gorulur.
+  Siniflarin adi ilk goruldugunde okunur; surec bittikten sonra okunamaz. }
+procedure TProfiler.FindClasses(var ASample: TStackSample);
+var
+  i, Guard: Integer;
+  V, Parent: UInt64;
+  C: TClassName;
+begin
+  if Length(ASample.Selfs) = Length(ASample.Stack) then
+  begin
+    SetLength(ASample.Vmts, Length(ASample.Stack));
+    for i := 0 to High(ASample.Stack) do
+    begin
+      V := FReader.ClassAt(ASample.Selfs[i], ASample.Starts[i]);
+      ASample.Vmts[i] := V;
+      Guard := 0;
+      while (V <> 0) and not FClasses.ContainsKey(V) and (Guard < 64) do
+      begin
+        C := Default(TClassName);
+        C.Vmt := V;
+        if not FReader.ClassInfo(V, C.Name, Parent) then
+        begin
+          ASample.Vmts[i] := 0;
+          Break;
+        end;
+        C.Parent := Parent;
+        FClasses.Add(V, C);
+        V := Parent;
+        Inc(Guard);
+      end;
+    end;
+  end;
+  ASample.Selfs := nil; // yalniz ornek alinirken gerekir
+end;
+
+procedure TProfiler.FindOthers;
+var
+  Snap: THandle;
+  E: TThreadEntry32;
+  O: TOther;
+  Known: Boolean;
+begin
+  Snap := CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if Snap = INVALID_HANDLE_VALUE then
+    Exit;
+  try
+    E.dwSize := SizeOf(E);
+    if Thread32First(Snap, E) then
+      repeat
+        if (E.th32OwnerProcessID <> FPid) or (E.th32ThreadID = FThreadId) then
+          Continue;
+        Known := False;
+        for O in FOthers do
+          if O.ThreadId = E.th32ThreadID then
+          begin
+            Known := True;
+            Break;
+          end;
+        if Known then
+          Continue;
+        O := TOther.Create;
+        O.ThreadId := E.th32ThreadID;
+        O.Handle := TStackReader.OpenForCapture(O.ThreadId);
+        O.Samples := TList<TStackSample>.Create;
+        if (O.Handle = 0) or not QueryThreadCycleTime(O.Handle, O.Cycles) then
+          O.Free
+        else
+          FOthers.Add(O);
+      until not Thread32Next(Snap, E);
+  finally
+    CloseHandle(Snap);
+  end;
+end;
+
+procedure TProfiler.TakeOthers(ANowUs: Int64);
+var
+  O: TOther;
+  S, Last: TStackSample;
+  C: UInt64;
+  ElapsedUs, CpuUs: Int64;
+  i, L: Integer;
+begin
+  if ANowUs - FOthersFind >= OTHERS_FIND_US then
+  begin
+    FOthersFind := ANowUs;
+    FindOthers;
+  end;
+  ElapsedUs := ANowUs - FOthersUs;
+  if ElapsedUs < 1000 then
+    Exit;
+  FOthersUs := ANowUs;
+  for O in FOthers do
+  begin
+    if (O.Handle = 0) or not QueryThreadCycleTime(O.Handle, C) then
+      Continue;
+    CpuUs := Int64((C - O.Cycles) div FMhz);
+    O.Cycles := C;
+    Inc(O.CpuUs, CpuUs);
+    if CpuUs * 100 < ElapsedUs * OTHER_BUSY_PERCENT then
+    begin
+      O.LastBusy := False;
+      Continue;
+    end;
+    if CpuUs > ElapsedUs then
+      CpuUs := ElapsedUs;
+    Inc(O.CarryUs, ElapsedUs);
+    S := Default(TStackSample);
+    S.Ms := O.CarryUs div 1000;
+    if S.Ms <= 0 then
+      Continue;
+    Dec(O.CarryUs, Int64(S.Ms) * 1000);
+    S.CpuMs := (Int64(S.Ms) * CpuUs + ElapsedUs div 2) div ElapsedUs;
+    S.Stack := FReader.CaptureThread(O.Handle);
+    S.Selfs := FReader.LastSelfs;
+    if S.Stack = nil then
+    begin
+      O.LastBusy := False;
+      Continue;
+    end;
+    Inc(O.BusyMs, S.Ms);
+    L := O.Samples.Count - 1;
+    if O.LastBusy and (L >= 0) then
+    begin
+      Last := O.Samples[L];
+      if (Length(Last.Stack) = Length(S.Stack)) and
+         CompareMem(@Last.Stack[0], @S.Stack[0], Length(S.Stack) * SizeOf(UInt64)) then
+      begin
+        Inc(Last.Ms, S.Ms);
+        Inc(Last.CpuMs, S.CpuMs);
+        O.Samples[L] := Last;
+        Continue;
+      end;
+    end;
+    O.LastBusy := True;
+    if O.Samples.Count >= MAX_OTHER_SAMPLES then
+    begin
+      FData.Truncated := True;
+      Continue;
+    end;
+    SetLength(S.Starts, Length(S.Stack));
+    for i := 0 to High(S.Stack) do
+      S.Starts[i] := FReader.RoutineStart(S.Stack[i] - UInt64(Ord(i > 0)));
+    FindClasses(S);
+    O.Samples.Add(S);
+  end;
 end;
 
 function TProfiler.FindThread: Boolean;
@@ -244,6 +496,7 @@ begin
     end;
   end;
   S.Stack := FReader.Capture;
+  S.Selfs := FReader.LastSelfs;
   if S.Stack = nil then
   begin
     Inc(FData.LostMs, S.Ms);
@@ -285,6 +538,7 @@ begin
   SetLength(S.Starts, Length(S.Stack));
   for i := 0 to High(S.Stack) do
     S.Starts[i] := FReader.RoutineStart(S.Stack[i] - UInt64(Ord(i > 0)));
+  FindClasses(S);
   FSamples.Add(S);
 end;
 
@@ -293,6 +547,7 @@ var
   SW: TStopwatch;
   NowUs, LastFind, Due: Int64;
   Seed: Cardinal;
+  Jitter: Integer;
   Timer: THandle;
 begin
   Seed := GetTickCount;
@@ -319,13 +574,22 @@ begin
               Exit;
             FLastUs := NowUs;
             FLastCpu := ThreadCpu100ns;
+            FOthersUs := NowUs;
+            FOthersFind := NowUs - OTHERS_FIND_US;
           end;
         end;
       end
       else
+      begin
         Take(NowUs);
+        if FOtherThreads and not Terminated then
+          TakeOthers(NowUs);
+      end;
       Seed := Seed * 1103515245 + 12345;
-      Due := Int64(FInterval) * 1000 - JITTER_US div 2 + Int64((Seed shr 8) mod JITTER_US);
+      Jitter := JITTER_US;
+      if Jitter > FInterval * 400 then
+        Jitter := FInterval * 400; // kisa aralikta oynama da kuculur
+      Due := Int64(FInterval) * 1000 - Jitter div 2 + Int64((Seed shr 8) mod Cardinal(Jitter));
       if Due < 1000 then
         Due := 1000;
       Due := -Due * 10; // 100 ns, simdiden itibaren

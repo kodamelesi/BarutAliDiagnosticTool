@@ -21,6 +21,14 @@ uses
   ToolsAPI, System.Generics.Collections, System.Classes, BarutAliDiag.Freeze;
 
 type
+  { Kendi kodun disinda gecen surenin cagri zincirindeki bir halka }
+  THotFrame = record
+    Ms: Integer;      // bu halkanin zincirde bulundugu sure
+    Text: string;     // 'Birim.pas:123 Yordam' ya da 'kitaplik.dll!Ad'
+    FileName: string; // kaynak satiri biliniyorsa
+    Line: Integer;
+  end;
+
   { Agacin satiri; dizi, ekrandaki siradadir }
   THotLine = record
     Depth: Integer;
@@ -30,6 +38,9 @@ type
     Line: Integer;
     Routine: string; // FileName bossa: kendi kodun disinda gecen surenin yeri
     Inside: string; // en cok zaman gecen ic nokta; altinda satir varsa bos
+    { Yalniz profilde: satirin altinda, kendi kodun disinda en cok sure gecen
+      cagri zinciri; bizim satira en yakin halka basta, en icteki sonda }
+    Stack: TArray<THotFrame>;
     function Location: string;
   end;
   THotLines = TArray<THotLine>;
@@ -55,6 +66,7 @@ type
       FileName: string;
       Line: Integer;
       Own: Boolean; // programin kendi kaynagi
+      Cls: string;  // yordam temel sinifinsa, nesnenin turetilmis sinifi; yalniz agac kurulurken
     end;
     TNode = class
       Ms: Integer;
@@ -63,6 +75,9 @@ type
       Children: TObjectList<TNode>;
       Inside: TDictionary<string, Integer>;
       InsideCpu: TDictionary<string, Integer>;
+      { Inside'in her adi icin: ornek no ve o ornekte kendi satirimizin
+        altinda kalan cerceve sayisi }
+      InsideSamples: TObjectDictionary<string, TList<TPair<Integer, Integer>>>;
       constructor Create;
       destructor Destroy; override;
       function Child(const APlace: TPlace): TNode;
@@ -73,6 +88,19 @@ type
     FGaveUp: Boolean;   // hata ayiklayici yanit vermedi; bir daha sorulmaz
     FFiles: TObjectDictionary<string, TStringList>;
     FRtlSource: string;
+    FFrames: TDictionary<UInt64, THotFrame>; // adrese gore halka metni
+    FSources: TDictionary<string, string>;   // Delphi kaynaklari: dosya adina gore yol
+    FRoutines: TDictionary<string, string>;  // 'dosya:satir' -> yordam
+    FClassNames: TDictionary<UInt64, TClassName>; // Analyze suresince
+    FDerived: TDictionary<string, string>;   // 'sinif adresi|yordamin sinifi' -> turetilmis sinif ya da bos
+    FNow: TFreeze;    // Analyze suresince: agaci kurulan ornekler
+    FExact: Boolean;  // FNow'da yordam baslangiclari biliniyor (64 bit program)
+    function SourceFile(const AFileName: string): string;
+    function FindRoutine(const APlace: TPlace): string;
+    function DerivedOf(const ASample: TStackSample; AIndex: Integer;
+      const APlace: TPlace): string;
+    function FrameOf(const ASample: TStackSample; AIndex: Integer): THotFrame;
+    function HotPath(AList: TList<TPair<Integer, Integer>>): TArray<THotFrame>;
     function Lookup(const AProcess: IOTAProcess; AAddress: UInt64;
       out AFileName: string; out ALine: Integer): Boolean;
     procedure FindPlace(const AProcess: IOTAProcess; const ASample: TStackSample;
@@ -108,7 +136,7 @@ implementation
 
 uses
   Winapi.Windows, System.SysUtils, System.StrUtils, System.Math, System.Generics.Defaults,
-  System.RegularExpressions, BarutAliDiag.Stack, BarutAliDiag.Lang;
+  System.RegularExpressions, System.IOUtils, BarutAliDiag.Stack, BarutAliDiag.Lang;
 
 const
   MAX_LINES = 60;
@@ -231,10 +259,12 @@ begin
   Children := TObjectList<TNode>.Create(True);
   Inside := TDictionary<string, Integer>.Create;
   InsideCpu := TDictionary<string, Integer>.Create;
+  InsideSamples := TObjectDictionary<string, TList<TPair<Integer, Integer>>>.Create([doOwnsValues]);
 end;
 
 destructor THotspots.TNode.Destroy;
 begin
+  InsideSamples.Free;
   InsideCpu.Free;
   Inside.Free;
   Children.Free;
@@ -246,7 +276,8 @@ var
   N: TNode;
 begin
   for N in Children do
-    if (N.Place.Line = APlace.Line) and SameText(N.Place.FileName, APlace.FileName) then
+    if (N.Place.Line = APlace.Line) and SameText(N.Place.FileName, APlace.FileName) and
+       (N.Place.Cls = APlace.Cls) then
       Exit(N);
   Result := TNode.Create;
   Result.Place := APlace;
@@ -260,12 +291,22 @@ begin
   inherited;
   FPlaces := TDictionary<UInt64, TPlace>.Create;
   FFiles := TObjectDictionary<string, TStringList>.Create([doOwnsValues]);
+  FFrames := TDictionary<UInt64, THotFrame>.Create;
+  FSources := TDictionary<string, string>.Create;
+  FRoutines := TDictionary<string, string>.Create;
+  FClassNames := TDictionary<UInt64, TClassName>.Create;
+  FDerived := TDictionary<string, string>.Create;
   FRtlSource := IncludeTrailingPathDelimiter(
     (BorlandIDEServices as IOTAServices).GetRootDirectory) + 'source\';
 end;
 
 destructor THotspots.Destroy;
 begin
+  FDerived.Free;
+  FClassNames.Free;
+  FRoutines.Free;
+  FSources.Free;
+  FFrames.Free;
   FFiles.Free;
   FPlaces.Free;
   inherited;
@@ -274,6 +315,8 @@ end;
 procedure THotspots.Clear;
 begin
   FGaveUp := False;
+  FRoutines.Clear;
+  FFrames.Clear;
   FPlaces.Clear;
   FFiles.Clear;
 end;
@@ -330,9 +373,107 @@ begin
   FPlaces.Add(Address, P);
 end;
 
+{ Hata ayiklayici Delphi'nin kendi birimleri icin yalniz dosya adini ya da
+  derlendigi makinedeki yolu verebilir; dosya yoksa kurulu kaynaklarda aranir. }
+function THotspots.SourceFile(const AFileName: string): string;
+var
+  F: string;
+begin
+  if (AFileName = '') or FileExists(AFileName) then
+    Exit(AFileName);
+  if FSources.Count = 0 then
+  begin
+    FSources.Add('', '');
+    try
+      for F in TDirectory.GetFiles(FRtlSource, '*.pas', TSearchOption.soAllDirectories) do
+        FSources.AddOrSetValue(LowerCase(ExtractFileName(F)), F);
+    except
+      // kaynak klasoru yok: yordam adi yazilmaz
+    end;
+  end;
+  if not FSources.TryGetValue(LowerCase(ExtractFileName(AFileName)), Result) then
+    Result := AFileName;
+end;
+
 { Satirin ustundeki ilk yordam basligi. Girintisiz olan aranir; girintili olan
   ic ice yordamdir ve satirdan once bitmis olabilir. }
 function THotspots.RoutineOf(const APlace: TPlace): string;
+var
+  Key: string;
+begin
+  Key := LowerCase(APlace.FileName) + ':' + IntToStr(APlace.Line);
+  if not FRoutines.TryGetValue(Key, Result) then
+  begin
+    Result := FindRoutine(APlace);
+    FRoutines.Add(Key, Result);
+  end;
+  if APlace.Cls <> '' then
+    Result := Format('%s [%s]', [Result, APlace.Cls]);
+end;
+
+{ Cercevedeki nesne, yordamin yazildigi sinifin bir torunuysa torunun adi.
+  Temel formda yazilmis kod boylece hangi turetilmis form icin calistigini
+  gosterir. Nesne yordamin sinifindan degilse ya da turemiyorsa (yuvada baska
+  bir deger var) bos doner. }
+function THotspots.DerivedOf(const ASample: TStackSample; AIndex: Integer;
+  const APlace: TPlace): string;
+
+  function Bare(const AName: string): string;
+  var
+    N: Integer;
+  begin
+    Result := AName;
+    N := Pos('<', Result);
+    if N > 0 then
+      SetLength(Result, N - 1);
+  end;
+
+var
+  Routine, Base, Key: string;
+  C: TClassName;
+  V: UInt64;
+  N, Guard: Integer;
+begin
+  Result := '';
+  if (AIndex > High(ASample.Vmts)) or (ASample.Vmts[AIndex] = 0) or
+     (APlace.FileName = '') then
+    Exit;
+  Key := LowerCase(APlace.FileName) + ':' + IntToStr(APlace.Line);
+  if not FRoutines.TryGetValue(Key, Routine) then
+  begin
+    Routine := FindRoutine(APlace);
+    FRoutines.Add(Key, Routine);
+  end;
+  Routine := Bare(Routine);
+  N := LastDelimiter('.', Routine);
+  if N < 2 then
+    Exit;
+  Base := Copy(Routine, 1, N - 1);
+  V := ASample.Vmts[AIndex];
+  Key := IntToHex(V, 1) + '|' + LowerCase(Base);
+  if FDerived.TryGetValue(Key, Result) then
+    Exit;
+  if FClassNames.TryGetValue(V, C) and not SameText(Bare(C.Name), Base) then
+  begin
+    Result := C.Name;
+    Guard := 0;
+    // atalardan biri yordamin sinifi olmali
+    while True do
+    begin
+      if (C.Parent = 0) or not FClassNames.TryGetValue(C.Parent, C) or (Guard > 64) then
+      begin
+        Result := '';
+        Break;
+      end;
+      if SameText(Bare(C.Name), Base) then
+        Break;
+      Inc(Guard);
+    end;
+  end;
+  FDerived.Add(Key, Result);
+end;
+
+function THotspots.FindRoutine(const APlace: TPlace): string;
 var
   Lines: TStringList;
   i: Integer;
@@ -344,7 +485,7 @@ begin
     Lines := TStringList.Create;
     FFiles.Add(APlace.FileName, Lines);
     try
-      Lines.LoadFromFile(APlace.FileName);
+      Lines.LoadFromFile(SourceFile(APlace.FileName));
     except
       on Exception do
         Lines.Clear; // ad gosterilmez, satir yine gorunur
@@ -403,7 +544,8 @@ begin
     while (i < ACount) and IsSystemAddress(AFreeze.Modules, ASample.Stack[i]) do
       Inc(i);
     if i > 0 then
-      Api := ApiNameOf(AFreeze.Modules, ASample.Stack[i - 1]);
+      Api := ApiNameOf(AFreeze.Modules, AddressOf(ASample, i - 1),
+        ASample.Starts[i - 1], FExact);
   end;
   for i := 0 to ACount - 1 do
   begin
@@ -428,10 +570,110 @@ begin
     Result := ModuleNameOf(AFreeze.Modules, ASample.Stack[0]);
 end;
 
+{ Yigindaki bir cercevenin zincirde gorunen metni: kaynak satiri biliniyorsa
+  satir ve yordam, degilse kitaplik ve (Windows'ta) disa acilan ad }
+function THotspots.FrameOf(const ASample: TStackSample; AIndex: Integer): THotFrame;
+var
+  Address, Key: UInt64;
+  P: TPlace;
+  Name, Api: string;
+begin
+  Address := AddressOf(ASample, AIndex);
+  Key := Address;
+  // ayni satir baska sinifin nesnesi icin calisiyorsa metni de baskadir
+  if (AIndex <= High(ASample.Vmts)) and (ASample.Vmts[AIndex] <> 0) then
+    Key := Address xor (ASample.Vmts[AIndex] shl 20) xor (ASample.Vmts[AIndex] shr 44);
+  if FFrames.TryGetValue(Key, Result) then
+    Exit;
+  Result := Default(THotFrame);
+  if FPlaces.TryGetValue(Address, P) and (P.FileName <> '') then
+  begin
+    P.Cls := DerivedOf(ASample, AIndex, P);
+    Result.FileName := SourceFile(P.FileName);
+    Result.Line := P.Line;
+    Result.Text := Trim(Format('%s:%d  %s', [ExtractFileName(P.FileName), P.Line,
+      RoutineOf(P)]));
+  end
+  else
+  begin
+    Name := ModuleNameOf(FNow.Modules, Address);
+    if Name = '' then
+      Name := '?';
+    Api := ApiNameOf(FNow.Modules, Address, ASample.Starts[AIndex], FExact);
+    if Api <> '' then
+      Name := Name + '!' + Api;
+    Result.Text := Name;
+  end;
+  FFrames.Add(Key, Result);
+end;
+
+{ Verilen orneklerin, kendi satirimizdan iceri dogru en cok sure gecen yolu.
+  Her adimda orneklerin cogunun gectigi halka secilir ve yalniz o halkadan
+  gecenlerle devam edilir. }
+function THotspots.HotPath(AList: TList<TPair<Integer, Integer>>): TArray<THotFrame>;
+const
+  MAX_FRAMES = 60;
+var
+  Cur, Next: TArray<TPair<Integer, Integer>>;
+  Sums: TDictionary<string, Integer>;
+  Pair: TPair<Integer, Integer>;
+  F, Best: THotFrame;
+  K, Ms, BestMs, N: Integer;
+begin
+  Result := nil;
+  if AList = nil then
+    Exit;
+  Cur := AList.ToArray;
+  K := 0;
+  Sums := TDictionary<string, Integer>.Create;
+  try
+    while (Length(Cur) > 0) and (Length(Result) < MAX_FRAMES) do
+    begin
+      Sums.Clear;
+      BestMs := 0;
+      Best := Default(THotFrame);
+      for Pair in Cur do
+      begin
+        if Pair.Value <= K then
+          Continue;
+        F := FrameOf(FNow.Samples[Pair.Key], Pair.Value - 1 - K);
+        if not Sums.TryGetValue(F.Text, Ms) then
+          Ms := 0;
+        Inc(Ms, FNow.Samples[Pair.Key].Ms);
+        Sums.AddOrSetValue(F.Text, Ms);
+        if Ms > BestMs then
+        begin
+          BestMs := Ms;
+          Best := F;
+        end;
+      end;
+      if BestMs = 0 then
+        Break;
+      Best.Ms := BestMs;
+      N := Length(Result);
+      // ardisik ayni halka (ozyineleme, ayni satirdan ic ice cagri) bir kez yazilir
+      if (N = 0) or (Result[N - 1].Text <> Best.Text) then
+        Result := Result + [Best]
+      else
+        Result[N - 1].Ms := BestMs;
+      Next := nil;
+      for Pair in Cur do
+        if (Pair.Value > K) and
+           (FrameOf(FNow.Samples[Pair.Key], Pair.Value - 1 - K).Text = Best.Text) then
+          Next := Next + [Pair];
+      Cur := Next;
+      Inc(K);
+    end;
+  finally
+    Sums.Free;
+  end;
+end;
+
 procedure THotspots.Flatten(ANode: TNode; ADepth, AMinMs, AMaxLines: Integer;
   AOutside: Boolean; var ALines: THotLines);
 var
   N: TNode;
+  List: TList<TPair<Integer, Integer>>;
   L: THotLine;
   Pair: TPair<string, Integer>;
   Pairs: TArray<TPair<string, Integer>>;
@@ -460,6 +702,8 @@ begin
         Best := Pair.Value;
         L.Inside := Pair.Key;
       end;
+    if (N.Children.Count = 0) and N.InsideSamples.TryGetValue(L.Inside, List) then
+      L.Stack := HotPath(List);
     ALines := ALines + [L];
     Flatten(N, ADepth + 1, AMinMs, AMaxLines, AOutside, ALines);
   end;
@@ -482,6 +726,8 @@ begin
     L.Ms := Pair.Value;
     ANode.InsideCpu.TryGetValue(Pair.Key, L.CpuMs);
     L.Routine := Pair.Key;
+    if ANode.InsideSamples.TryGetValue(Pair.Key, List) then
+      L.Stack := HotPath(List);
     ALines := ALines + [L];
   end;
 end;
@@ -592,14 +838,34 @@ function THotspots.Analyze(const AFreeze: TFreeze): THotLines;
 var
   Root, N: TNode;
   S: TStackSample;
-  i, Inner, Ms: Integer;
+  i, k, Inner, Ms: Integer;
   P: TPlace;
+  List: TList<TPair<Integer, Integer>>;
 begin
   Result := nil;
+  FNow := AFreeze;
+  FFrames.Clear; // onceki olcumde cevrilmemis adresin metni eskimis olabilir
+  FDerived.Clear;
+  FClassNames.Clear;
+  for var C in AFreeze.Classes do
+    FClassNames.AddOrSetValue(C.Vmt, C);
+  FExact := False;
+  for S in AFreeze.Samples do
+  begin
+    for i := 0 to High(S.Starts) do
+      if S.Starts[i] <> 0 then
+      begin
+        FExact := True;
+        Break;
+      end;
+    if FExact then
+      Break;
+  end;
   Root := TNode.Create;
   try
-    for S in AFreeze.Samples do
+    for k := 0 to High(AFreeze.Samples) do
     begin
+      S := AFreeze.Samples[k];
       N := Root;
       Inner := Length(S.Stack);
       for i := High(S.Stack) downto 0 do
@@ -607,6 +873,7 @@ begin
         P := PlaceOf(S, i);
         if not P.Own then
           Continue;
+        P.Cls := DerivedOf(S, i, P);
         N := N.Child(P);
         Inc(N.Ms, S.Ms);
         Inc(N.CpuMs, S.CpuMs);
@@ -623,12 +890,22 @@ begin
         if not N.InsideCpu.TryGetValue(Name, Ms) then
           Ms := 0;
         N.InsideCpu.AddOrSetValue(Name, Ms + S.CpuMs);
+        if AFreeze.Profile then
+        begin
+          if not N.InsideSamples.TryGetValue(Name, List) then
+          begin
+            List := TList<TPair<Integer, Integer>>.Create;
+            N.InsideSamples.Add(Name, List);
+          end;
+          List.Add(TPair<Integer, Integer>.Create(k, Inner));
+        end;
       end;
     end;
     Flatten(Root, 0, MinMs(AFreeze), IfThen(AFreeze.Profile, MAX_PROFILE_LINES, MAX_LINES),
       AFreeze.Profile, Result);
   finally
     Root.Free;
+    FNow := Default(TFreeze);
   end;
 end;
 

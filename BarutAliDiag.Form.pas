@@ -125,10 +125,19 @@ type
   end;
 
   { Bir olcumun profili: olcum surerken ana is parcaciginda gecen sure, satir satir }
-  TProfileResult = record
-    Data: TProfileData; // Data.Freeze, satirlar bulunmaya baslaninca bosaltilir
-    Pending: Boolean;   // satirlar bulunuyor
+  { Arayuz disindaki bir is parcaciginin satirlari }
+  TThreadLines = record
+    ThreadId: Cardinal;
+    Name: string;
+    BusyMs, CpuMs: Integer;
     Lines: THotLines;
+  end;
+
+  TProfileResult = record
+    Data: TProfileData; // ornekler (Data.Freeze, Data.Threads) satirlar bulununca bosaltilir
+    Pending: Boolean;   // satirlar bulunuyor
+    Lines: THotLines;   // ana is parcacigi
+    Threads: TArray<TThreadLines>;
   end;
 
   TDetailSizes = array[Boolean] of Integer; // [yanda]: bolumun son boyutu; 0: varsayilan
@@ -320,6 +329,18 @@ type
     FBusyPanel: TDiagBusy;       // profil satirlari bulunurken paneli ortter
     FProfiles: TDictionary<Integer, TProfileResult>; // olcum numarasina gore
     FProfileShown: Integer;      // listede gorunen profilin olcum numarasi; 0: yok
+    FProfileOn: Boolean;         // olcumde profil alinir
+    FProfileInterval: Integer;   // ornekleme araligi (ms)
+    FProfileThreads: Boolean;    // diger is parcaciklari da izlenir
+    FMeasureMenu: TPopupMenu;    // olcum dugmesinin acilir menusu: profil ayarlari
+    FProfileMode: Integer;       // 0: ana is parcacigi; 1..: Threads dizini + 1; -1: onceki olcumle fark
+    FProfileFilling: Boolean;
+    FProfileCanDiff: Boolean;    // secimin son secenegi fark
+    FProfileView: THotLines;     // listedeki satirlar, ayni sirada
+    FProfileDelta: TArray<Integer>; // fark gorunumunde satirin farki; degilse bos
+    cbProfileView: TComboBox;    // is parcacigi ya da fark secimi
+    lbStack: TListBox;           // secili satirin kendi kodun disindaki cagri zinciri
+    FStackFrames: TArray<THotFrame>;
     FProfileSize: TDetailSizes;
     FCreatorRecs: TArray<TAllocRecord>; // satirlari aranan kayitlar
     FCreatorAddrs: TArray<UInt64>;
@@ -393,7 +414,15 @@ type
     function SelectedMeasures(out ABefore, AAfter: TMeasureResult): Boolean;
     procedure ShowCompare;
     procedure FinishProfile(ANo: Integer; AProcessEnded: Boolean);
-    procedure SetProfileLines(ANo: Integer; const ALines: THotLines);
+    procedure ResolveProfile(ANo: Integer);
+    procedure MeasureMenuPopup(Sender: TObject);
+    procedure MeasureMenuClick(Sender: TObject);
+    procedure ProfileViewChange(Sender: TObject);
+    procedure lvProfileSelect(Sender: TObject; Item: TListItem; Selected: Boolean);
+    procedure lvProfileCustomDraw(Sender: TCustomListView; Item: TListItem;
+      State: TCustomDrawState; var DefaultDraw: Boolean);
+    procedure lbStackDblClick(Sender: TObject);
+    procedure ShowProfileStack;
     procedure ShowProfile;
     procedure LayoutProfile;
     function DetailSide(ASheet: TWinControl): Boolean;
@@ -795,6 +824,20 @@ begin
   Result := ADefault;
 end;
 
+function SavedInt(const AName: string; ADefault: Integer): Integer;
+var
+  R: TRegistry;
+begin
+  Result := ADefault;
+  R := TRegistry.Create(KEY_READ);
+  try
+    if R.OpenKeyReadOnly(SettingsKey) and R.ValueExists(AName) then
+      Result := R.ReadInteger(AName);
+  finally
+    R.Free;
+  end;
+end;
+
 procedure SaveSlowLimit(const AName: string; AValue: Integer);
 var
   R: TRegistry;
@@ -1060,6 +1103,41 @@ begin
   SetFolded(SavedFolded);
   FMeasures := TList<TMeasureResult>.Create;
   FProfiles := TDictionary<Integer, TProfileResult>.Create;
+
+  FProfileOn := SavedInt('ProfileOn', 1) <> 0;
+  FProfileThreads := SavedInt('ProfileThreads', 1) <> 0;
+  FProfileInterval := SavedInt('ProfileMs', PROFILE_INTERVAL_MS);
+  if not MatchStr(IntToStr(FProfileInterval), ['2', '5', '10', '20']) then
+    FProfileInterval := PROFILE_INTERVAL_MS;
+  FMeasureMenu := TPopupMenu.Create(Self);
+  FMeasureMenu.OnPopup := MeasureMenuPopup;
+  AddBackendMenu(FMeasureMenu, Tx('Profile the measurement'), 100, MeasureMenuClick);
+  AddBackendMenu(FMeasureMenu, Tx('Sample the other threads too'), 101, MeasureMenuClick);
+  AddBackendMenu(FMeasureMenu, '-', -1, nil);
+  AddBackendMenu(FMeasureMenu, Tx('Sampling interval: 2 ms (detailed, slows the program a little)'), 2, MeasureMenuClick);
+  AddBackendMenu(FMeasureMenu, Tx('Sampling interval: 5 ms'), 5, MeasureMenuClick);
+  AddBackendMenu(FMeasureMenu, Tx('Sampling interval: 10 ms (recommended)'), 10, MeasureMenuClick);
+  AddBackendMenu(FMeasureMenu, Tx('Sampling interval: 20 ms (long measurement)'), 20, MeasureMenuClick);
+  btnMark.Style := bsSplitButton;
+  btnMark.DropDownMenu := FMeasureMenu;
+
+  cbProfileView := TComboBox.Create(Self);
+  cbProfileView.Parent := pnlProfile;
+  cbProfileView.Style := csDropDownList;
+  cbProfileView.Top := lblProfile.Top + lblProfile.Height + 1;
+  cbProfileView.Align := alTop;
+  cbProfileView.AlignWithMargins := True;
+  cbProfileView.Visible := False;
+  cbProfileView.OnChange := ProfileViewChange;
+  lbStack := TListBox.Create(Self);
+  lbStack.Parent := pnlProfile;
+  lbStack.Align := alBottom;
+  lbStack.Visible := False;
+  lbStack.ShowHint := True;
+  lbStack.Hint := Tx('The heaviest call chain below the selected row outside your own code (outermost first). Double-click opens the source');
+  lbStack.OnDblClick := lbStackDblClick;
+  lvProfile.OnSelectItem := lvProfileSelect;
+  lvProfile.OnCustomDrawItem := lvProfileCustomDraw;
   ShowCompare;
 
   FTimer := TTimer.Create(Self);
@@ -1638,7 +1716,8 @@ begin
   FCpuGraph.AddMark(FMeasure.No);
   FMemGraph.AddMark(FMeasure.No);
   FreeAndNil(FProfiler);
-  FProfiler := TProfiler.Create(FSampler.Pid);
+  if FProfileOn then
+    FProfiler := TProfiler.Create(FSampler.Pid, FProfileInterval, FProfileThreads);
   UpdateMeasureButton;
 end;
 
@@ -1796,46 +1875,204 @@ end;
 procedure TBarutAliDiagToolForm.FinishProfile(ANo: Integer; AProcessEnded: Boolean);
 var
   P: TProfileResult;
+  All: TFreeze;
+  T: TThreadProfile;
 begin
   if FProfiler = nil then
     Exit;
   P := Default(TProfileResult);
   P.Data := FProfiler.Finish;
   FreeAndNil(FProfiler);
-  if P.Data.Freeze.Samples <> nil then
-    if AProcessEnded then
-      P.Lines := FHotspots.Analyze(P.Data.Freeze)
-    else
-    begin
-      P.Pending := True;
-      FHotJobs.Add(THotJob.Create(P.Data.Freeze, -ANo)); // eksi: olay degil olcum
-    end;
-  P.Data.Freeze := Default(TFreeze); // ornekler artik yalniz iste durur
+  { Butun is parcaciklarinin adresleri tek iste cevrilir; agaclar sonra ayri kurulur }
+  All := P.Data.Freeze;
+  for T in P.Data.Threads do
+    All.Samples := All.Samples + T.Freeze.Samples;
+  P.Pending := (All.Samples <> nil) and not AProcessEnded;
   FProfiles.AddOrSetValue(ANo, P);
+  if P.Pending then
+    FHotJobs.Add(THotJob.Create(All, -ANo)) // eksi: olay degil olcum
+  else
+    ResolveProfile(ANo);
   UpdateBusy;
 end;
 
-procedure TBarutAliDiagToolForm.SetProfileLines(ANo: Integer; const ALines: THotLines);
+{ Adresler cevrildi (ya da surec bitti): agaclari kurar, ornekleri birakir }
+procedure TBarutAliDiagToolForm.ResolveProfile(ANo: Integer);
 var
   P: TProfileResult;
+  T: TThreadProfile;
+  L: TThreadLines;
 begin
   if not FProfiles.TryGetValue(ANo, P) then
     Exit;
-  P.Lines := ALines;
+  P.Lines := FHotspots.Analyze(P.Data.Freeze);
+  P.Threads := nil;
+  for T in P.Data.Threads do
+  begin
+    L := Default(TThreadLines);
+    L.ThreadId := T.ThreadId;
+    L.Name := T.Name;
+    L.BusyMs := T.BusyMs;
+    L.CpuMs := T.CpuMs;
+    L.Lines := FHotspots.Analyze(T.Freeze);
+    P.Threads := P.Threads + [L];
+  end;
+  P.Data.Freeze := Default(TFreeze);
+  P.Data.Threads := nil;
   P.Pending := False;
   FProfiles[ANo] := P;
-  if FProfileShown = ANo then
-    ShowProfile;
+  ShowProfile;
+end;
+
+procedure TBarutAliDiagToolForm.MeasureMenuPopup(Sender: TObject);
+var
+  i: Integer;
+  Item: TMenuItem;
+begin
+  for i := 0 to FMeasureMenu.Items.Count - 1 do
+  begin
+    Item := FMeasureMenu.Items[i];
+    case Item.Tag of
+      100: Item.Checked := FProfileOn;
+      101:
+        begin
+          Item.Checked := FProfileThreads;
+          Item.Enabled := FProfileOn;
+        end;
+      2, 5, 10, 20:
+        begin
+          Item.RadioItem := True;
+          Item.Checked := Item.Tag = FProfileInterval;
+          Item.Enabled := FProfileOn;
+        end;
+    end;
+  end;
+end;
+
+{ Ayar bir sonraki olcumde gecerli olur }
+procedure TBarutAliDiagToolForm.MeasureMenuClick(Sender: TObject);
+begin
+  case TMenuItem(Sender).Tag of
+    100: FProfileOn := not FProfileOn;
+    101: FProfileThreads := not FProfileThreads;
+  else
+    FProfileInterval := TMenuItem(Sender).Tag;
+  end;
+  SaveSlowLimit('ProfileOn', Ord(FProfileOn));
+  SaveSlowLimit('ProfileThreads', Ord(FProfileThreads));
+  SaveSlowLimit('ProfileMs', FProfileInterval);
+end;
+
+type
+  TDiffRow = record
+    Line: THotLine; // Ms: fark
+    Before, After: Integer;
+  end;
+
+{ Iki profilin satir satir farki. Agaclar ayni olmayabilir; bu yuzden her kaynak
+  satiri, agacin neresinde olursa olsun (cagirdiklariyla birlikte) toplanir.
+  Kendi ustunde yeniden gorunen satir (ozyineleme) iki kez sayilmaz. }
+function DiffProfiles(const ABefore, AAfter: THotLines): TArray<TDiffRow>;
+const
+  MIN_DIFF_MS = 10;
+  MAX_ROWS = 150;
+var
+  Index: TDictionary<string, Integer>;
+  Rows: TList<TDiffRow>;
+
+  procedure Collect(const ALines: THotLines; AIsAfter: Boolean);
+  var
+    Keys, Places: TArray<string>;
+    L: THotLine;
+    Row: TDiffRow;
+    Key, Parent, ParentPlace: string;
+    j, N: Integer;
+    Dup: Boolean;
+  begin
+    for L in ALines do
+    begin
+      if Length(Keys) < L.Depth + 1 then
+      begin
+        SetLength(Keys, L.Depth + 1);
+        SetLength(Places, L.Depth + 1);
+      end;
+      Parent := '';
+      ParentPlace := '';
+      if L.Depth > 0 then
+      begin
+        Parent := Keys[L.Depth - 1];
+        ParentPlace := Places[L.Depth - 1];
+      end;
+      if L.FileName <> '' then
+        Key := LowerCase(L.FileName) + ':' + IntToStr(L.Line)
+      else
+        Key := Parent + '|' + L.Routine;
+      Keys[L.Depth] := Key;
+      Places[L.Depth] := L.Location;
+      Dup := False;
+      for j := 0 to L.Depth - 1 do
+        if Keys[j] = Key then
+          Dup := True;
+      if Dup then
+        Continue;
+      if not Index.TryGetValue(Key, N) then
+      begin
+        Row := Default(TDiffRow);
+        Row.Line := L;
+        Row.Line.Depth := 0;
+        Row.Line.Stack := nil;
+        Row.Line.Inside := '';
+        if L.FileName = '' then
+          Row.Line.Inside := ParentPlace; // hangi satirin altinda
+        N := Rows.Add(Row);
+        Index.Add(Key, N);
+      end;
+      Row := Rows[N];
+      if AIsAfter then
+        Inc(Row.After, L.Ms)
+      else
+        Inc(Row.Before, L.Ms);
+      Rows[N] := Row;
+    end;
+  end;
+
+var
+  Row: TDiffRow;
+begin
+  Result := nil;
+  Index := TDictionary<string, Integer>.Create;
+  Rows := TList<TDiffRow>.Create;
+  try
+    Collect(ABefore, False);
+    Collect(AAfter, True);
+    for Row in Rows do
+      if Abs(Row.After - Row.Before) >= MIN_DIFF_MS then
+        Result := Result + [Row];
+    TArray.Sort<TDiffRow>(Result, TComparer<TDiffRow>.Construct(
+      function(const A, B: TDiffRow): Integer
+      begin
+        Result := Abs(B.After - B.Before) - Abs(A.After - A.Before);
+      end));
+    if Length(Result) > MAX_ROWS then
+      SetLength(Result, MAX_ROWS);
+  finally
+    Rows.Free;
+    Index.Free;
+  end;
 end;
 
 { Secili olcumun (birden coksa en yenisinin) profilini gosterir }
 procedure TBarutAliDiagToolForm.ShowProfile;
 var
-  P: TProfileResult;
+  P, Old: TProfileResult;
   L: THotLine;
   Item: TListItem;
-  i, No: Integer;
-  Show: Boolean;
+  i, No, Total: Integer;
+  Show, CanDiff: Boolean;
+  Before, After: TMeasureResult;
+  Row: TDiffRow;
+  Views: TArray<string>;
+  Note: string;
 begin
   if FProfiles = nil then
     Exit;
@@ -1850,28 +2087,103 @@ begin
     No := FMeasures[0].No; // tek olcum secilmeden de gorunsun
   Show := (No <> 0) and FProfiles.TryGetValue(No, P);
   FProfileShown := 0;
+  FProfileView := nil;
+  FProfileDelta := nil;
+  { Gorunum secimi: ana is parcacigi, calisan diger is parcaciklari ve (iki olcum
+    seciliyse) eski olcumle fark }
+  Views := nil;
+  CanDiff := False;
+  if Show then
+  begin
+    Views := [Tx('Main thread')];
+    for i := 0 to High(P.Threads) do
+      Views := Views + [Format(Tx('Thread %d%s — ran for %.0n ms'), [P.Threads[i].ThreadId,
+        IfThen(P.Threads[i].Name <> '', ' "' + P.Threads[i].Name + '"'), P.Threads[i].BusyMs + 0.0])];
+    CanDiff := SelectedMeasures(Before, After) and (After.No = No) and
+      FProfiles.TryGetValue(Before.No, Old) and not Old.Pending and not P.Pending and
+      (Old.Lines <> nil) and (P.Lines <> nil);
+    if CanDiff then
+      Views := Views + [Format(Tx('Difference from measurement %d (main thread)'), [Before.No])];
+    if (FProfileMode < 0) and not CanDiff then
+      FProfileMode := 0;
+    if FProfileMode > Length(P.Threads) then
+      FProfileMode := 0;
+  end;
+  FProfileCanDiff := CanDiff;
+  FProfileFilling := True;
+  try
+    cbProfileView.Items.Clear;
+    cbProfileView.Items.AddStrings(Views);
+    if FProfileMode < 0 then
+      cbProfileView.ItemIndex := High(Views)
+    else
+      cbProfileView.ItemIndex := FProfileMode;
+    cbProfileView.Visible := Length(Views) > 1;
+  finally
+    FProfileFilling := False;
+  end;
   lvProfile.Items.BeginUpdate;
   try
     lvProfile.Items.Clear;
     if Show then
     begin
       FProfileShown := No;
-      lblProfile.Caption := ProfileNote(No, P);
-      lblProfile.Hint := lblProfile.Caption;
-      for L in P.Lines do
+      Note := ProfileNote(No, P);
+      if FProfileMode < 0 then
       begin
-        Item := lvProfile.Items.Add;
-        Item.Caption := IntToStr(L.Ms);
-        Item.SubItems.Add(Format('%%%d', [Min(100, L.Ms * 100 div Max(1, P.Data.ActiveMs))]));
-        Item.SubItems.Add(Format('%%%d', [Min(100, L.CpuMs * 100 div Max(1, L.Ms))]));
-        Item.SubItems.Add(StringOfChar(' ', L.Depth * 3) + L.Location);
-        Item.SubItems.Add(L.Routine);
-        Item.SubItems.Add(L.Inside);
+        lvProfile.Columns[0].Caption := Tx('Diff (ms)');
+        lvProfile.Columns[1].Caption := Format('#%d', [Before.No]);
+        lvProfile.Columns[2].Caption := Format('#%d', [After.No]);
+        Note := Format(Tx('Measurement %d → %d: busy %.0n → %.0n ms. Each row is the time including its callees.'),
+          [Before.No, After.No, Old.Data.ActiveMs + 0.0, P.Data.ActiveMs + 0.0]);
+        for Row in DiffProfiles(Old.Lines, P.Lines) do
+        begin
+          L := Row.Line;
+          L.Ms := Row.After - Row.Before;
+          FProfileView := FProfileView + [L];
+          FProfileDelta := FProfileDelta + [L.Ms];
+          Item := lvProfile.Items.Add;
+          Item.Caption := IfThen(L.Ms > 0, '+') + IntToStr(L.Ms);
+          Item.SubItems.Add(IntToStr(Row.Before));
+          Item.SubItems.Add(IntToStr(Row.After));
+          Item.SubItems.Add(L.Location);
+          Item.SubItems.Add(L.Routine);
+          Item.SubItems.Add(L.Inside);
+        end;
+      end
+      else
+      begin
+        lvProfile.Columns[0].Caption := 'ms';
+        lvProfile.Columns[1].Caption := '%';
+        lvProfile.Columns[2].Caption := 'CPU %';
+        Total := P.Data.ActiveMs;
+        FProfileView := P.Lines;
+        if FProfileMode > 0 then
+        begin
+          FProfileView := P.Threads[FProfileMode - 1].Lines;
+          Total := P.Threads[FProfileMode - 1].BusyMs;
+          Note := Format(Tx('Measurement %d, thread %d: seen running for %.0n ms, total processor time %.0n ms. Time it spent waiting is not in the tree.'),
+            [No, P.Threads[FProfileMode - 1].ThreadId, Total + 0.0,
+             P.Threads[FProfileMode - 1].CpuMs + 0.0]);
+        end;
+        for L in FProfileView do
+        begin
+          Item := lvProfile.Items.Add;
+          Item.Caption := IntToStr(L.Ms);
+          Item.SubItems.Add(Format('%%%d', [Min(100, L.Ms * 100 div Max(1, Total))]));
+          Item.SubItems.Add(Format('%%%d', [Min(100, L.CpuMs * 100 div Max(1, L.Ms))]));
+          Item.SubItems.Add(StringOfChar(' ', L.Depth * 3) + L.Location);
+          Item.SubItems.Add(L.Routine);
+          Item.SubItems.Add(L.Inside);
+        end;
       end;
+      lblProfile.Caption := Note;
+      lblProfile.Hint := Note;
     end;
   finally
     lvProfile.Items.EndUpdate;
   end;
+  ShowProfileStack;
   if pnlProfile.Visible <> Show then
   begin
     pnlProfile.Visible := Show;
@@ -1905,14 +2217,81 @@ end;
 
 procedure TBarutAliDiagToolForm.lvProfileDblClick(Sender: TObject);
 var
-  P: TProfileResult;
   N: Integer;
 begin
-  if (lvProfile.Selected = nil) or not FProfiles.TryGetValue(FProfileShown, P) then
+  if lvProfile.Selected = nil then
     Exit;
   N := lvProfile.Selected.Index;
-  if N < Length(P.Lines) then
-    OpenSource(P.Lines[N].FileName, P.Lines[N].Line);
+  if (N < Length(FProfileView)) and (FProfileView[N].FileName <> '') then
+    OpenSource(FProfileView[N].FileName, FProfileView[N].Line);
+end;
+
+procedure TBarutAliDiagToolForm.ProfileViewChange(Sender: TObject);
+begin
+  if FProfileFilling then
+    Exit;
+  FProfileMode := cbProfileView.ItemIndex;
+  // fark, varsa listenin son secenegidir
+  if FProfileCanDiff and (FProfileMode = cbProfileView.Items.Count - 1) then
+    FProfileMode := -1;
+  ShowProfile;
+end;
+
+procedure TBarutAliDiagToolForm.lvProfileSelect(Sender: TObject; Item: TListItem;
+  Selected: Boolean);
+begin
+  if csDestroying in ComponentState then
+    Exit;
+  ShowProfileStack;
+end;
+
+{ Secili satirin kendi kodun disinda gecen suresinin cagri zinciri }
+procedure TBarutAliDiagToolForm.ShowProfileStack;
+var
+  N: Integer;
+  F: THotFrame;
+begin
+  FStackFrames := nil;
+  if lvProfile.Selected <> nil then
+  begin
+    N := lvProfile.Selected.Index;
+    if N < Length(FProfileView) then
+      FStackFrames := FProfileView[N].Stack;
+  end;
+  lbStack.Items.BeginUpdate;
+  try
+    lbStack.Items.Clear;
+    for F in FStackFrames do
+      lbStack.Items.Add(Format('%s ms   %s', [FormatFloat('#,##0', F.Ms), F.Text]));
+  finally
+    lbStack.Items.EndUpdate;
+  end;
+  if FStackFrames <> nil then
+    lbStack.Height := Min(Length(FStackFrames), 9) * lbStack.ItemHeight + 6;
+  lbStack.Visible := FStackFrames <> nil;
+end;
+
+procedure TBarutAliDiagToolForm.lbStackDblClick(Sender: TObject);
+var
+  N: Integer;
+begin
+  N := lbStack.ItemIndex;
+  if (N >= 0) and (N < Length(FStackFrames)) and (FStackFrames[N].FileName <> '') then
+    OpenSource(FStackFrames[N].FileName, FStackFrames[N].Line);
+end;
+
+procedure TBarutAliDiagToolForm.lvProfileCustomDraw(Sender: TCustomListView;
+  Item: TListItem; State: TCustomDrawState; var DefaultDraw: Boolean);
+begin
+  DefaultDraw := True;
+  if Item.Index > High(FProfileDelta) then
+    Exit;
+  MarkRow(Sender, False, FProfileDelta[Item.Index] > 0);
+  if FProfileDelta[Item.Index] < 0 then
+  begin
+    Sender.Canvas.Brush.Color := FListBack;
+    Sender.Canvas.Font.Color := $0050B040;
+  end;
 end;
 
 procedure TBarutAliDiagToolForm.lvMeasureSelectItem(Sender: TObject;
@@ -4474,7 +4853,7 @@ begin
       Exit;
     end;
     if J.EventId < 0 then
-      SetProfileLines(-J.EventId, FHotspots.Analyze(J.Freeze))
+      ResolveProfile(-J.EventId)
     else
       SetEventLines(J.EventId, FHotspots.Analyze(J.Freeze));
     FHotJobs.Delete(0);
@@ -4987,6 +5366,11 @@ var
     O.AddPair('slow_query_ms', TJSONNumber.Create(GSlowSqlMs));
     O.AddPair('freeze_ms', TJSONNumber.Create(FFreezeLimit));
     AReply.AddPair('limits', O);
+    O := TJSONObject.Create;
+    O.AddPair('enabled', TJSONBool.Create(FProfileOn));
+    O.AddPair('interval_ms', TJSONNumber.Create(FProfileInterval));
+    O.AddPair('other_threads', TJSONBool.Create(FProfileThreads));
+    AReply.AddPair('profile_settings', O);
     AReply.AddPair('counting_objects', TJSONBool.Create(FHeapJob <> nil));
     AReply.AddPair('object_counts', TJSONNumber.Create(Length(FHeapCounts)));
     AReply.AddPair('shared_channel_in_other_ide',
@@ -5409,9 +5793,13 @@ var
   var
     Arr: TJSONArray;
     O: TJSONObject;
-    P: TProfileResult;
+    P, Old: TProfileResult;
     L: THotLine;
-    No, i: Integer;
+    F: THotFrame;
+    Lines: THotLines;
+    Row: TDiffRow;
+    Chain: TJSONArray;
+    No, i, ThreadNo, OldNo: Integer;
   begin
     No := AQuery.GetValue<Integer>('measurement', 0);
     if No = 0 then
@@ -5430,14 +5818,66 @@ var
     AReply.AddPair('idle_ms', TJSONNumber.Create(P.Data.IdleMs));
     AReply.AddPair('cpu_ms', TJSONNumber.Create(P.Data.CpuMs));
     AReply.AddPair('samples', TJSONNumber.Create(P.Data.Samples));
+    AReply.AddPair('interval_ms', TJSONNumber.Create(P.Data.IntervalMs));
     if P.Data.NoThread then
       AReply.AddPair('main_thread_unreadable', TJSONBool.Create(True));
     if P.Data.Truncated then
       AReply.AddPair('sample_limit_reached', TJSONBool.Create(True));
-    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. A row with an empty file is time spent below its parent with no own line on the stack (drawing, components, drivers); routine then names the library or Delphi source line it was in. Short lines (under 2% of busy_ms, at most 40 ms) are left out. Sampled every 10 ms, so values are approximate.');
+    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. A row with an empty file is time spent below its parent with no own line on the stack (drawing, components, drivers); routine then names the library or Delphi source line it was in. Short lines (under 2% of busy_ms, at most 40 ms) are left out. Values are sampled, so approximate. "outside_chain" on a row is the heaviest call chain below that row outside the program''s own code, outermost first. "threads" lists the other threads that used the processor; pass thread=<index> to read the tree of one (only the time it was running is in it). Pass compare_with=<older measurement> to get "changes" instead: per source line, the time including callees in both measurements.');
+    if P.Threads <> nil then
+    begin
+      Arr := TJSONArray.Create;
+      AReply.AddPair('threads', Arr);
+      for i := 0 to High(P.Threads) do
+      begin
+        O := TJSONObject.Create;
+        O.AddPair('index', TJSONNumber.Create(i + 1));
+        O.AddPair('thread_id', TJSONNumber.Create(P.Threads[i].ThreadId));
+        if P.Threads[i].Name <> '' then
+          O.AddPair('name', P.Threads[i].Name);
+        O.AddPair('running_ms', TJSONNumber.Create(P.Threads[i].BusyMs));
+        O.AddPair('cpu_ms', TJSONNumber.Create(P.Threads[i].CpuMs));
+        Arr.Add(O);
+      end;
+    end;
+    OldNo := AQuery.GetValue<Integer>('compare_with', 0);
+    if OldNo <> 0 then
+    begin
+      if not FProfiles.TryGetValue(OldNo, Old) then
+        raise Exception.CreateFmt('Measurement %d has no profile', [OldNo]);
+      if Old.Pending or P.Pending then
+        raise Exception.Create('Lines are still being resolved; read again when resolving_lines is false');
+      AReply.AddPair('compared_with', TJSONNumber.Create(OldNo));
+      AReply.AddPair('before_busy_ms', TJSONNumber.Create(Old.Data.ActiveMs));
+      Arr := TJSONArray.Create;
+      AReply.AddPair('changes', Arr);
+      for Row in DiffProfiles(Old.Lines, P.Lines) do
+      begin
+        O := TJSONObject.Create;
+        O.AddPair('delta_ms', TJSONNumber.Create(Row.After - Row.Before));
+        O.AddPair('before_ms', TJSONNumber.Create(Row.Before));
+        O.AddPair('after_ms', TJSONNumber.Create(Row.After));
+        O.AddPair('routine', Row.Line.Routine);
+        O.AddPair('file', Row.Line.FileName);
+        O.AddPair('line', TJSONNumber.Create(Row.Line.Line));
+        if Row.Line.Inside <> '' then
+          O.AddPair('below', Row.Line.Inside);
+        Arr.Add(O);
+      end;
+      Exit;
+    end;
+    Lines := P.Lines;
+    ThreadNo := AQuery.GetValue<Integer>('thread', 0);
+    if ThreadNo <> 0 then
+    begin
+      if (ThreadNo < 1) or (ThreadNo > Length(P.Threads)) then
+        raise Exception.Create('No such thread; see "threads" for the valid indexes');
+      Lines := P.Threads[ThreadNo - 1].Lines;
+      AReply.AddPair('thread', TJSONNumber.Create(ThreadNo));
+    end;
     Arr := TJSONArray.Create;
     AReply.AddPair('code_lines', Arr);
-    for L in P.Lines do
+    for L in Lines do
     begin
       O := TJSONObject.Create;
       O.AddPair('depth', TJSONNumber.Create(L.Depth));
@@ -5448,6 +5888,13 @@ var
       O.AddPair('line', TJSONNumber.Create(L.Line));
       if L.Inside <> '' then
         O.AddPair('inside', L.Inside);
+      if L.Stack <> nil then
+      begin
+        Chain := TJSONArray.Create;
+        O.AddPair('outside_chain', Chain);
+        for F in L.Stack do
+          Chain.Add(Format('%d ms  %s', [F.Ms, F.Text]));
+      end;
       Arr.Add(O);
     end;
   end;
@@ -5455,7 +5902,7 @@ var
   procedure Measure;
   var
     Action: string;
-    Pct: Integer;
+    Pct, Ms: Integer;
   begin
     Action := AQuery.GetValue<string>('action', '');
     if not MatchStr(Action, ['start', 'stop']) then
@@ -5466,6 +5913,16 @@ var
       if ProfileBusy(Pct) then
         raise Exception.CreateFmt('The lines of the last profile are still being resolved (%d%%); ' +
           'wait until "profile" returns resolving_lines false, then start again', [Pct]);
+      // verilen profil ayarlari paneldeki ayari degistirir
+      Ms := AQuery.GetValue<Integer>('interval_ms', FProfileInterval);
+      if not MatchStr(IntToStr(Ms), ['2', '5', '10', '20']) then
+        raise Exception.Create('interval_ms must be 2, 5, 10 or 20');
+      FProfileInterval := Ms;
+      FProfileOn := AQuery.GetValue<Boolean>('profile', FProfileOn);
+      FProfileThreads := AQuery.GetValue<Boolean>('other_threads', FProfileThreads);
+      SaveSlowLimit('ProfileOn', Ord(FProfileOn));
+      SaveSlowLimit('ProfileThreads', Ord(FProfileThreads));
+      SaveSlowLimit('ProfileMs', FProfileInterval);
       btnMarkClick(nil);
     end
     else if (Action = 'stop') and FMeasure.Active then

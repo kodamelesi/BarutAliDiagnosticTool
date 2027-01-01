@@ -57,16 +57,16 @@
         <DCC_OutputNeverBuildDcps>true</DCC_OutputNeverBuildDcps>
         <DCC_Namespace>Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;System;Xml;Data;Datasnap;Web;Soap;$(DCC_Namespace)</DCC_Namespace>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=BarutAli;FileDescription=BarutAli Diagnostic Tool - Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling;FileVersion=1.3.0.0;InternalName=BarutAliDiagnosticTool;LegalCopyright=Copyright (c) 2026 BarutAli - MIT License;LegalTrademarks=;OriginalFilename=BarutAliDiagnosticTool.bpl;ProductName=BarutAli Diagnostic Tool;ProductVersion=1.3.0.0;Comments=;CFBundleName=</VerInfo_Keys>
+        <VerInfo_Keys>CompanyName=BarutAli;FileDescription=BarutAli Diagnostic Tool - Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling;FileVersion=1.4.0.0;InternalName=BarutAliDiagnosticTool;LegalCopyright=Copyright (c) 2026 BarutAli - MIT License;LegalTrademarks=;OriginalFilename=BarutAliDiagnosticTool.bpl;ProductName=BarutAli Diagnostic Tool;ProductVersion=1.4.0.0;Comments=;CFBundleName=</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win32)'!=''">
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;Bde;$(DCC_Namespace)</DCC_Namespace>
         <BT_BuildType>Debug</BT_BuildType>
         <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
         <VerInfo_MajorVer>1</VerInfo_MajorVer>
-        <VerInfo_MinorVer>3</VerInfo_MinorVer>
+        <VerInfo_MinorVer>4</VerInfo_MinorVer>
         <VerInfo_Release>0</VerInfo_Release>
-        <VerInfo_Keys>CompanyName=BarutAli;FileDescription=BarutAli Diagnostic Tool - Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling;FileVersion=1.3.0.0;InternalName=BarutAliDiagnosticTool;LegalCopyright=Copyright (c) 2026 BarutAli - MIT License;LegalTrademarks=;OriginalFilename=BarutAliDiagnosticTool.bpl;ProductName=BarutAli Diagnostic Tool;ProductVersion=1.3.0.0;Comments=;ProgramID=com.barutali.BarutAliDiagnosticTool</VerInfo_Keys>
+        <VerInfo_Keys>CompanyName=BarutAli;FileDescription=BarutAli Diagnostic Tool - Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling;FileVersion=1.4.0.0;InternalName=BarutAliDiagnosticTool;LegalCopyright=Copyright (c) 2026 BarutAli - MIT License;LegalTrademarks=;OriginalFilename=BarutAliDiagnosticTool.bpl;ProductName=BarutAli Diagnostic Tool;ProductVersion=1.4.0.0;Comments=;ProgramID=com.barutali.BarutAliDiagnosticTool</VerInfo_Keys>
         <VerInfo_Locale>1033</VerInfo_Locale>
         <DCC_UsePackage>vcl;rtl;$(DCC_UsePackage)</DCC_UsePackage>
     </PropertyGroup>
