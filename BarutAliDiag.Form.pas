@@ -1733,6 +1733,7 @@ begin
   FreeAndNil(FProfiler);
   if FProfileOn then
     FProfiler := TProfiler.Create(FSampler.Pid, FProfileInterval, FProfileThreads);
+  CheckDebuggerStop; // olcum durmus programda baslatilmis olabilir
   UpdateMeasureButton;
 end;
 
@@ -1872,6 +1873,8 @@ begin
   Result := Format(Tx('Profile of measurement %d: %.0n ms busy, %.0n ms idle, CPU %d%%.'), [ANo, AProfile.Data.ActiveMs + 0.0,
     AProfile.Data.IdleMs + 0.0,
     Min(100, AProfile.Data.CpuMs * 100 div Max(1, AProfile.Data.ActiveMs))]);
+  if AProfile.Data.DebugMs > 0 then
+    Result := Result + Format(Tx(' %.0n ms stopped in the debugger is not counted.'), [AProfile.Data.DebugMs + 0.0]);
   if AProfile.Pending then
     Result := Result + Tx(' Finding the lines…')
   else if AProfile.Lines = nil then
@@ -4739,15 +4742,20 @@ procedure TBarutAliDiagToolForm.CheckDebuggerStop;
 var
   DebugSvc: IOTADebuggerServices;
   Proc: IOTAProcess;
+  Stopped: Boolean;
 begin
   if not Supports(BorlandIDEServices, IOTADebuggerServices, DebugSvc) then
     Exit;
   try
     Proc := DebugSvc.CurrentProcess;
     // surecin bitmesi durus degildir; donmusken kapanan program kaydedilmeli
-    if (Proc <> nil) and (Proc.ProcessState in [psStopping, psStopped, psFault,
-      psResFault, psException]) then
+    Stopped := (Proc <> nil) and (Proc.ProcessState in [psStopping, psStopped,
+      psFault, psResFault, psException]);
+    if Stopped then
       FLastStop := GetTickCount64;
+    // durma suresi profile de girmesin
+    if FProfiler <> nil then
+      FProfiler.DebugStop := Stopped;
   except
     // surec henuz hazir degil
   end;
@@ -4761,6 +4769,8 @@ begin
   CheckHeap;
   CheckHolders;
   CheckCreators;
+  if FProfiler <> nil then
+    CheckDebuggerStop; // devam ettigi bildirilmezse profil durmus sanmasin
   if FFreeze = nil then
     Exit;
   T := GetTickCount64;
@@ -5940,6 +5950,8 @@ var
     AReply.AddPair('sampled_ms', TJSONNumber.Create(P.Data.TotalMs));
     AReply.AddPair('busy_ms', TJSONNumber.Create(P.Data.ActiveMs));
     AReply.AddPair('idle_ms', TJSONNumber.Create(P.Data.IdleMs));
+    if P.Data.DebugMs > 0 then
+      AReply.AddPair('debugger_stopped_ms', TJSONNumber.Create(P.Data.DebugMs));
     AReply.AddPair('cpu_ms', TJSONNumber.Create(P.Data.CpuMs));
     AReply.AddPair('samples', TJSONNumber.Create(P.Data.Samples));
     AReply.AddPair('interval_ms', TJSONNumber.Create(P.Data.IntervalMs));

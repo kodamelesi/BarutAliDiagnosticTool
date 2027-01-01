@@ -50,6 +50,7 @@ type
     IdleMs: Integer;      // mesaj beklenen sure
     CpuMs: Integer;       // is parcaciginin harcadigi islemci zamani
     LostMs: Integer;      // yigin okunamadigi icin sayilmayan sure
+    DebugMs: Integer;     // debugger programi durdurmusken gecen, sayilmayan sure
     Samples: Integer;     // okunan yigin sayisi
     Truncated: Boolean;   // sinir doldu, sonraki ornekler saklanmadi
     NoThread: Boolean;    // arayuz is parcacigi bulunamadi ya da okunamiyor
@@ -86,10 +87,12 @@ type
     FLastCpu: Int64;
     FLastIdle: Boolean;
     FIdleStubs: TArray<UInt64>;
+    FWaitStub: UInt64; // NtUserMsgWaitForMultipleObjectsEx
+    FDebugStop: Boolean; // debugger programi durdurdu (arayuzden yazilir)
     FMhz: Cardinal; // islemcinin saat hizi; 0: bilinmiyor
     function FindThread: Boolean;
     function ThreadCpu100ns: Int64;
-    function IsIdle(AAddress: UInt64): Boolean;
+    function IsIdle(const AStack: TArray<UInt64>): Boolean;
     procedure Take(ANowUs: Int64);
     procedure FindClasses(var ASample: TStackSample);
     procedure FindOthers;
@@ -102,6 +105,9 @@ type
     destructor Destroy; override;
     { Durdurur, bekler ve toplananlari verir; bir kez cagrilir }
     function Finish: TProfileData;
+    { Debugger programi durdurdugunda (breakpoint, adimlama, exception) True:
+      o sure ne is ne bosta sayilir. Her is parcacigindan cagrilabilir. }
+    property DebugStop: Boolean read FDebugStop write FDebugStop;
   end;
 
 implementation
@@ -209,7 +215,11 @@ begin
     begin
       P := GetProcAddress(Module, Name);
       if P <> nil then
+      begin
         FIdleStubs := FIdleStubs + [UInt64(NativeUInt(P))];
+        if Name = NAMES[High(NAMES)] then
+          FWaitStub := UInt64(NativeUInt(P));
+      end;
     end;
   inherited Create(False);
 end;
@@ -447,14 +457,40 @@ begin
       (Int64(U.dwHighDateTime) shl 32 or U.dwLowDateTime);
 end;
 
-function TProfiler.IsIdle(AAddress: UInt64): Boolean;
+{ Ana is parcacigi mesaj mi bekliyor. MsgWaitForMultipleObjects ile beklemek her
+  zaman bosta olmak degildir: TThread.WaitFor gibi yordamlar bir olay yordaminin
+  icinden boyle bekler; gonderilen mesajlar yanitlanir ama fare ve klavye
+  islenmez, ekran takilir. Yiginin asagisinda user32 (pencere yordami cagrisi)
+  varsa bekleme bir olayin icindedir ve is suresi sayilir. }
+function TProfiler.IsIdle(const AStack: TArray<UInt64>): Boolean;
 var
-  Stub: UInt64;
+  Stub, A: UInt64;
+  i: Integer;
+  Name: string;
 begin
-  for Stub in FIdleStubs do
-    if (AAddress >= Stub) and (AAddress < Stub + STUB_BYTES) then
-      Exit(SameText(ModuleNameOf(FReader.Ranges, AAddress), 'win32u.dll'));
   Result := False;
+  A := AStack[0];
+  for Stub in FIdleStubs do
+    if (A >= Stub) and (A < Stub + STUB_BYTES) then
+    begin
+      Result := SameText(ModuleNameOf(FReader.Ranges, A), 'win32u.dll');
+      if Result and (Stub = FWaitStub) then
+      begin
+        // bastaki user32 / win32u halkalari beklemenin kendisi
+        i := 1;
+        while i <= High(AStack) do
+        begin
+          Name := ModuleNameOf(FReader.Ranges, AStack[i]);
+          if not SameText(Name, 'user32.dll') and not SameText(Name, 'win32u.dll') then
+            Break;
+          Inc(i);
+        end;
+        for i := i to High(AStack) do
+          if SameText(ModuleNameOf(FReader.Ranges, AStack[i]), 'user32.dll') then
+            Exit(False);
+      end;
+      Exit;
+    end;
 end;
 
 procedure TProfiler.Take(ANowUs: Int64);
@@ -480,6 +516,12 @@ begin
   else
     FLastCpu := Cpu;
   DeltaCpu := S.CpuMs; // iki ornek arasi: yalniz toplam icin
+  if FDebugStop then
+  begin
+    Inc(FData.DebugMs, S.Ms);
+    FLastIdle := True; // sonraki ornek oncekiyle birlesmesin
+    Exit;
+  end;
   if (FThread <> 0) and (FMhz > 0) and QueryThreadCycleTime(FThread, C0) and
      QueryPerformanceFrequency(Freq) and QueryPerformanceCounter(Q0) then
   begin
@@ -508,7 +550,7 @@ begin
   Inc(FData.Samples);
   Inc(FData.TotalMs, S.Ms);
   Inc(FData.CpuMs, DeltaCpu);
-  if IsIdle(S.Stack[0]) then
+  if IsIdle(S.Stack) then
   begin
     Inc(FData.IdleMs, S.Ms);
     FLastIdle := True;

@@ -520,6 +520,7 @@ begin
   Add('Creators of %s objects', '%s nesnelerini oluşturanlar');
   Add('Profile of measurement %d: %.0n ms busy, %.0n ms idle, CPU %d%%.', 'Ölçüm %d profili: %.0n ms iş, %.0n ms boşta, CPU %%%d.');
   Add(' Finding the lines…', ' Satırlar bulunuyor…');
+  Add(' %.0n ms stopped in the debugger is not counted.', ' Debugger''da durduğu %.0n ms sayılmadı.');
   Add(' The main thread could not be read.', ' Ana iş parçacığı okunamadı.');
   Add(' The program was idle during the measurement.', ' Program ölçüm boyunca boştaydı.');
   Add(' No source line of the program itself was found.', ' Programın kendi kaynak satırı bulunamadı.');
