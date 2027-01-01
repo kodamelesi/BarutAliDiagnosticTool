@@ -7,8 +7,9 @@
   eklenmez, programin icinde bir sey calistirilmaz.
 
   64 bit program: modullerin .pdata bolumundeki cozme (unwind) bilgisi kullanilir.
-  32 bit program: EBP zinciri izlenir; yigin cercevesi kurmayan yordamlar ve
-  onlari cagiran satir atlanir.
+  32 bit program: cozme bilgisi yoktur; yigindaki donus adresi adaylari, onlerindeki
+  CALL komutunun hedefiyle dogrulanarak zincire dizilir, EBP zinciri yardimci olur
+  (Walk32).
   32 bit IDE 64 bit programin yazmaclarini okuyamaz, bu durumda kullanilamaz. }
 
 interface
@@ -49,6 +50,7 @@ type
     FSelfs: TArray<UInt64>;          // son okumada her cercevenin ilk parametre yuvasi
     FSpills: TDictionary<UInt64, Boolean>; // yordam basi -> Self'i yuvasina yaziyor
     FVmts: TDictionary<UInt64, Boolean>;   // adres -> gecerli sinif
+    FCalls: TDictionary<UInt64, UInt64>;   // donus adresi -> cagrilan yer (CallTarget)
     function ReadMem(AAddress: UInt64; ABuffer: Pointer; ASize: NativeUInt): Boolean;
     function StackValue(AAddress: UInt64; out AValue: UInt64): Boolean;
     procedure LoadModules;
@@ -63,6 +65,7 @@ type
 {$ENDIF}
     function AfterCall(AAddress: UInt64): Boolean;
     function IsFrame(AAddress: UInt64): Boolean;
+    function CallTarget(AReturn: UInt64): UInt64;
     function Walk32: TArray<UInt64>;
   public
     constructor Create(APid, AThreadId: Cardinal);
@@ -320,6 +323,7 @@ begin
   if FProcess <> 0 then
     CloseHandle(FProcess);
   FVmts.Free;
+  FCalls.Free;
   FSpills.Free;
   inherited;
 end;
@@ -826,40 +830,209 @@ begin
     StackValue(Next + 4, Ret) and AfterCall(Ret);
 end;
 
-function TStackReader.Walk32: TArray<UInt64>;
+{ Donus adresinden hemen onceki CALL komutunun gittigi yer.
+  0: adresten once CALL yok; 1: var ama hedefi bilinmiyor (yazmac veya sanal
+  yontem uzerinden); digerleri: cagrilan yordamin adresi. Araya giren atlama
+  kaliplari (ice aktarma tablosu, JMP) izlenir. Kod degismedigi icin sonuc saklanir. }
+function TStackReader.CallTarget(AReturn: UInt64): UInt64;
+const
+  UNKNOWN = 1;
 var
-  Pc, Ebp, Next, Ret: UInt64;
-  Depth: Integer;
+  B: array[0..6] of Byte; // B[7 - n]: adresten n bayt oncesi
+  J: array[0..5] of Byte;
+  V: Cardinal;
+  Hop: Integer;
+begin
+  if FCalls = nil then
+    FCalls := TDictionary<UInt64, UInt64>.Create;
+  if FCalls.TryGetValue(AReturn, Result) then
+    Exit;
+  Result := 0;
+  if ReadMem(AReturn - 7, @B, 7) then
+  begin
+    if B[2] = $E8 then
+    begin
+      Result := (AReturn + UInt64(Int64(PInteger(@B[3])^))) and $FFFFFFFF;
+      if IndexOfRange(FRanges, Result) < 0 then
+        Result := 0; // rastlanti: E8 baska bir komutun parcasi
+    end;
+    if (Result = 0) and (B[1] = $FF) and (B[2] = $15) then // CALL [adres]
+    begin
+      Result := UNKNOWN;
+      if ReadMem(PCardinal(@B[3])^, @V, 4) and (IndexOfRange(FRanges, V) >= 0) then
+        Result := V;
+    end;
+    if (Result = 0) and
+       (((B[5] = $FF) and (B[6] and $38 = $10)) or
+        ((B[4] = $FF) and (B[5] and $F8 = $50)) or
+        ((B[3] = $FF) and (B[4] and $F8 = $50)) or
+        ((B[1] = $FF) and (B[2] and $38 = $10)) or
+        ((B[0] = $FF) and (B[1] and $38 = $10))) then
+      Result := UNKNOWN;
+    Hop := 0;
+    while (Result > UNKNOWN) and (Hop < 4) and ReadMem(Result, @J, 6) do
+    begin
+      if (J[0] = $FF) and (J[1] = $25) then // JMP [adres]
+      begin
+        if not ReadMem(PCardinal(@J[2])^, @V, 4) or (IndexOfRange(FRanges, V) < 0) then
+          Break;
+        Result := V;
+      end
+      else if J[0] = $E9 then
+        Result := (Result + 5 + UInt64(Int64(PInteger(@J[1])^))) and $FFFFFFFF
+      else if J[0] = $EB then
+        Result := (Result + 2 + UInt64(Int64(ShortInt(J[1])))) and $FFFFFFFF
+      else
+        Break;
+      Inc(Hop);
+    end;
+  end;
+  FCalls.Add(AReturn, Result);
+end;
+
+{ 32 bit programda cozme bilgisi yoktur ve her yordam EBP cercevesi kurmaz
+  (Delphi'nin kisa yordamlari, RTL'in assembler yordamlari, Windows'un bazi ic
+  yordamlari). Yalniz EBP zinciri izlenirse bu yordamlar ve onlari cagiran satir
+  atlanir, zincir bazen programin satirlarina hic ulasmaz.
+
+  Burada yigindaki butun donus adresi adaylari toplanir ve zincir asagidan yukari
+  kurulur: bir adayin onundeki CALL, o an icinde bulunulan yordami cagiriyorsa
+  aday gercektir. Birden cok aday uyuyorsa hedefi bulunulan adrese en yakin olan
+  secilir (yordamin gercek basi, adresten onceki en yakin yordam basidir). EBP
+  zincirindeki yuvalar guvenilir sayilir: arama bir sonraki guvenilir yuvada
+  durur. Hedefi bilinmeyen cagri (sanal yontem, olay) yalniz uyan aday yoksa
+  kabul edilir. }
+function TStackReader.Walk32: TArray<UInt64>;
+const
+  UNKNOWN = 1;
+  FUNC_LIMIT = 32 * 1024; // bir yordamin en cok boyu
+  WINDOW = 16 * 1024;     // guvenilir yuva yokken bir cercevenin en cok boyu
+  NEAR = 48;              // cercevesiz yordamin yigindaki en cok boyu
+type
+  TCand = record
+    Slot, Ret, Target: UInt64;
+  end;
+var
+  Cands: TArray<TCand>;
+  Trusted: TArray<UInt64>;
+  N, NT, i, j, ti, Best, FirstUnknown, AtTrusted, Pick: Integer;
+  Pc, Ebp, Slot, Limit, Cur, T, Pos: UInt64;
+  V: Cardinal;
+
+  { EBP zincirindeki donus adresi yuvalari }
+  procedure Trust(AFrame: UInt64);
+  var
+    Next, Ret: UInt64;
+    Depth: Integer;
+  begin
+    NT := 0;
+    ti := 0;
+    for Depth := 1 to MAX_DEPTH do
+    begin
+      if not StackValue(AFrame, Next) or not StackValue(AFrame + 4, Ret) or
+         (IndexOfRange(FRanges, Ret) < 0) then
+        Break;
+      if NT = Length(Trusted) then
+        SetLength(Trusted, NT + 64);
+      Trusted[NT] := AFrame + 4;
+      Inc(NT);
+      if Next <= AFrame then
+        Break;
+      AFrame := Next;
+    end;
+  end;
+
 begin
   Pc := PCardinal(Context + $B8)^;
   Ebp := PCardinal(Context + $B4)^;
   FindModule(Pc);
   Result := [Pc];
-  { Sistem cagrisi yapan kisa yordamlar cerceve kurmaz; donus adresi en ustte }
-  if SameText(ModuleNameOf(FRanges, Pc), 'ntdll.dll') or
-     SameText(ModuleNameOf(FRanges, Pc), 'win32u.dll') then
-    if StackValue(FStackBase, Ret) and (FindModule(Ret) >= 0) then
-      Result := Result + [Ret];
-  { Bazi yordamlar EBP'yi baska iste kullanir; zincir yigindaki ilk gecerli
-    cerceveden surer }
-  if not IsFrame(Ebp) then
+  N := 0;
+  Slot := (FStackBase + 3) and not UInt64(3);
+  while Slot + 4 <= FStackBase + FStackSize do
   begin
-    Next := (FStackBase + 3) and not UInt64(3);
-    while (Next < FStackBase + Min(FStackSize, 8192)) and not IsFrame(Next) do
-      Inc(Next, 4);
-    if IsFrame(Next) then
-      Ebp := Next;
+    V := PCardinal(@FStack[Slot - FStackBase])^;
+    if (V > $10000) and (IndexOfRange(FRanges, V) >= 0) then
+    begin
+      T := CallTarget(V);
+      if T <> 0 then
+      begin
+        if N = Length(Cands) then
+          SetLength(Cands, N + 256);
+        Cands[N].Slot := Slot;
+        Cands[N].Ret := V;
+        Cands[N].Target := T;
+        Inc(N);
+      end;
+    end;
+    Inc(Slot, 4);
   end;
-  for Depth := 1 to MAX_DEPTH do
+  NT := 0;
+  ti := 0;
+  if IsFrame(Ebp) then
+    Trust(Ebp);
+  Cur := Pc;
+  Pos := FStackBase;
+  i := 0;
+  while (i < N) and (Length(Result) < MAX_DEPTH) do
   begin
-    if not StackValue(Ebp, Next) or not StackValue(Ebp + 4, Ret) or
-       (FindModule(Ret) < 0) then
-      Break;
-    if Ret <> Result[High(Result)] then
-      Result := Result + [Ret];
-    if Next <= Ebp then
-      Break;
-    Ebp := Next;
+    while (ti < NT) and (Trusted[ti] < Cands[i].Slot) do
+      Inc(ti);
+    if ti < NT then
+      Limit := Trusted[ti]
+    else
+      Limit := Cands[i].Slot + WINDOW;
+    Best := -1;
+    FirstUnknown := -1;
+    AtTrusted := -1;
+    j := i;
+    while (j < N) and (Cands[j].Slot <= Limit) do
+    begin
+      T := Cands[j].Target;
+      if (T > UNKNOWN) and (T <= Cur) and (Cur - T < FUNC_LIMIT) then
+      begin
+        if (Best < 0) or (T > Cands[Best].Target) then
+          Best := j;
+      end
+      else if (T = UNKNOWN) and (FirstUnknown < 0) then
+        FirstUnknown := j;
+      if (ti < NT) and (Cands[j].Slot = Limit) then
+        AtTrusted := j;
+      Inc(j);
+    end;
+    if Best >= 0 then
+      Pick := Best
+    else if AtTrusted >= 0 then
+    begin
+      Pick := AtTrusted;
+      { Arada cerceve kurmayan, hedefi bilinmeyen bir cagriyla (sanal yontem,
+        olay, arayuz) girilmis bir yordam olabilir. Iki durumda kabul edilir:
+        guvenilir yuvadaki cagri baska bir yordama gidiyorsa, veya aday onceki
+        donus adresinin hemen ustundeyse (cercevesiz yordamin yigini kisadir;
+        daha uzaktaki aday, cerceveli yordamin yerel degiskenlerinde kalmis
+        eski bir deger olabilir) }
+      if (FirstUnknown >= 0) and ((Cands[AtTrusted].Target > UNKNOWN) or
+         (Cands[FirstUnknown].Slot - Pos <= NEAR)) then
+        Pick := FirstUnknown;
+    end
+    else if FirstUnknown >= 0 then
+      Pick := FirstUnknown
+    else if ti < NT then
+      Break // guvenilir yuva aday degil: zincir bozuk
+    else
+      Pick := i; // hicbiri uymuyor; zinciri koparmamak icin ilk aday
+    if Cands[Pick].Ret <> Result[High(Result)] then
+      Result := Result + [Cands[Pick].Ret];
+    Cur := Cands[Pick].Ret - 1;
+    i := Pick + 1;
+    Pos := Cands[Pick].Slot + 4;
+    { Guvenilir zincir bittiyse ve bu yuvanin altinda bir cerceve varsa oradan surer }
+    if (ti >= NT) and IsFrame(Cands[Pick].Slot - 4) then
+    begin
+      Trust(Cands[Pick].Slot - 4);
+      while (ti < NT) and (Trusted[ti] <= Cands[Pick].Slot) do
+        Inc(ti);
+    end;
   end;
 end;
 
