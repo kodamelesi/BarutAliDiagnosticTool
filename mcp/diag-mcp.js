@@ -100,7 +100,7 @@ const TOOLS = [
     description: 'Shows which source lines create the objects of one class that stay alive (the "Who creates it?" button of the Memory tab). Two calls: the first starts watching the class (only objects created from then on are seen); after the user repeats the operation in the program, the second call with the same class reads the living ones. Then read diag_memory until "resolving_creators" is false; the result is its "creators" part. The program must be built with the DiagAgent.Alloc unit; needs a count first. Pass stop=true to end the watch.',
     properties: { class: { type: 'string', description: 'Class name as diag_memory lists it.' }, unit: { type: 'string', description: 'Unit of the class; only needed when several classes share the name.' }, stop: { type: 'boolean', description: 'Ends the watch.' }, ide } },
   { name: 'diag_clear', cmd: 'clear',
-    description: 'Clears the panel: graphs, events, requests, queries, exceptions and object counts. Measurements are kept. Ask the user before clearing data they may still want.',
+    description: 'Clears the panel: graphs, events, requests, queries, exceptions, object counts, and the measurements with their profiles; the totals in diag_status start again from zero. Ask the user before clearing data they may still want.',
     properties: { ide } },
   { name: 'diag_report', cmd: 'report',
     description: 'Saves the HTML report of everything in the panel and returns its path.',

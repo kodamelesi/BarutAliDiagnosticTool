@@ -1622,6 +1622,21 @@ begin
   FSqlRepeats.Clear;
   FErrors.Clear;
   ClearHeap;
+  { Sayaclar da sifirlanir (diag_status bunlari "son Temizle'den beri" diye verir).
+    Suren olcumun baslangic degerleri de sifirlanir ki farki eksiye dusmesin:
+    o olcum Temizle'den sonraki istekleri sayar. }
+  FHttpCount := 0;
+  FHttpErrors := 0;
+  FHttpMs := 0;
+  FSqlCount := 0;
+  FSqlErrors := 0;
+  FSqlMs := 0;
+  FMeasure.HttpCount := 0;
+  FMeasure.HttpErrors := 0;
+  FMeasure.HttpMs := 0;
+  FMeasure.SqlCount := 0;
+  FMeasure.SqlErrors := 0;
+  FMeasure.SqlMs := 0;
   mmErrors.Clear;
   mmDetail.Clear;
   FJsonView.Clear;
@@ -1902,6 +1917,7 @@ var
   P: TProfileResult;
   T: TThreadProfile;
   L: TThreadLines;
+  Frame: THotFrame;
 begin
   if not FProfiles.TryGetValue(ANo, P) then
     Exit;
@@ -1915,6 +1931,22 @@ begin
     L.BusyMs := T.BusyMs;
     L.CpuMs := T.CpuMs;
     L.Lines := FHotspots.Analyze(T.Freeze);
+    { Delphi'nin verdigi ad (NameThreadForDebugging) yalniz hata ayiklayiciya gider,
+      Windows'tan okunamaz. Ad yoksa is parcacigi, agacinin en ustundeki yordamla
+      (cogunlukla Execute'u) ya da kitaplikla anilir. }
+    if (L.Name = '') and (L.Lines <> nil) and (L.Lines[0].Routine <> '') then
+    begin
+      L.Name := L.Lines[0].Routine;
+      { Ustteki satir yalniz bir modul adiysa (kaynak satiri yok), zincirde sinifi
+        okunabilen ilk halka daha cok sey soyler: 'NORMA.exe [TBirThread]' }
+      if L.Lines[0].FileName = '' then
+        for Frame in L.Lines[0].Stack do
+          if Frame.Text.EndsWith(']') and (Frame.FileName = '') then
+          begin
+            L.Name := Frame.Text;
+            Break;
+          end;
+    end;
     P.Threads := P.Threads + [L];
   end;
   P.Data.Freeze := Default(TFreeze);
@@ -3447,10 +3479,113 @@ var
     Rep.EndTable;
   end;
 
+  procedure WriteProfileLines(const ALines: THotLines; ATotal: Integer);
+  var
+    L: THotLine;
+  begin
+    Rep.BeginTable([Tx('Location'), Tx('Routine'), Tx('Inside'), '=ms', '#%', '#CPU %'], ATotal);
+    for L in ALines do
+      Rep.Row([L.Location, L.Routine, L.Inside, IntToStr(L.Ms),
+        IntToStr(Min(100, L.Ms * 100 div Max(1, ATotal))),
+        IntToStr(Min(100, L.CpuMs * 100 div Max(1, L.Ms)))], rsNormal, L.Depth);
+    Rep.EndTable;
+  end;
+
+  { Kendi kodun disinda gecen surenin cagri zincirleri: en agir birkac satir icin }
+  procedure WriteProfileChains(const ALines: THotLines; ATotal: Integer);
+  const
+    MAX_CHAINS = 6;
+    MIN_PERCENT = 3;
+  var
+    Picked: TArray<THotLine>;
+    L: THotLine;
+    F: THotFrame;
+  begin
+    Picked := nil;
+    for L in ALines do
+      if (L.Stack <> nil) and (L.Ms * 100 >= ATotal * MIN_PERCENT) then
+        Picked := Picked + [L];
+    TArray.Sort<THotLine>(Picked, TComparer<THotLine>.Construct(
+      function(const A, B: THotLine): Integer
+      begin
+        Result := B.Ms - A.Ms;
+      end));
+    if Length(Picked) > MAX_CHAINS then
+      SetLength(Picked, MAX_CHAINS);
+    if Picked = nil then
+      Exit;
+    Rep.SubHeading(Tx('Call chains outside your own code'));
+    Rep.Paragraph(Tx('Each table is the heaviest chain of the time spent below one line outside ' +
+      'your own code: the outermost call on top, the place the time went into at the bottom.'));
+    for L in Picked do
+    begin
+      Rep.Paragraph(Format('%s  %s — %d ms', [L.Location, L.Routine, L.Ms]).Trim);
+      Rep.BeginTable([Tx('Call'), '=ms'], L.Ms);
+      for F in L.Stack do
+        Rep.Row([F.Text, IntToStr(F.Ms)]);
+      Rep.EndTable;
+    end;
+  end;
+
+  procedure WriteProfile(ANo: Integer; const AProfile: TProfileResult);
+  var
+    T: TThreadLines;
+    Title: string;
+  begin
+    Rep.Heading(Format(Tx('Measurement %d: lines that took the most time'), [ANo]), riMeasure);
+    Rep.Paragraph(ProfileNote(ANo, AProfile));
+    WriteProfileLines(AProfile.Lines, AProfile.Data.ActiveMs);
+    WriteProfileChains(AProfile.Lines, AProfile.Data.ActiveMs);
+    for T in AProfile.Threads do
+      if T.Lines <> nil then
+      begin
+        Title := Format(Tx('Thread %d'), [T.ThreadId]);
+        if T.Name <> '' then
+          Title := Title + ' (' + T.Name + ')';
+        Rep.SubHeading(Title);
+        Rep.Paragraph(Format(Tx('Seen running for %.0n ms, %.0n ms of processor time in all. ' +
+          'The time it waited is not in the tree.'), [T.BusyMs + 0.0, T.CpuMs + 0.0]));
+        WriteProfileLines(T.Lines, T.BusyMs);
+      end;
+  end;
+
+  { Secili iki olcumun profil farki (ana is parcacigi) }
+  procedure WriteProfileDiff(const ABefore, AAfter: TMeasureResult);
+  const
+    MAX_ROWS = 40;
+  var
+    Old, New: TProfileResult;
+    Rows: TArray<TDiffRow>;
+    D: TDiffRow;
+    Diff: Integer;
+  begin
+    if not FProfiles.TryGetValue(ABefore.No, Old) or not FProfiles.TryGetValue(AAfter.No, New) or
+       (Old.Lines = nil) or (New.Lines = nil) then
+      Exit;
+    Rows := DiffProfiles(Old.Lines, New.Lines);
+    if Rows = nil then
+      Exit;
+    if Length(Rows) > MAX_ROWS then
+      SetLength(Rows, MAX_ROWS);
+    Rep.SubHeading(Tx('Profile difference'));
+    Rep.Paragraph(Format(Tx('Main thread, busy time %.0n → %.0n ms. Each line is the time ' +
+      'including what it calls; differences below 10 ms are left out.'),
+      [Old.Data.ActiveMs + 0.0, New.Data.ActiveMs + 0.0]));
+    Rep.BeginTable([Tx('Location'), Tx('Routine'), Tx('Below'), Format(Tx('#Measurement %d'), [ABefore.No]),
+      Format(Tx('#Measurement %d'), [AAfter.No]), Tx('#Change (ms)')]);
+    for D in Rows do
+    begin
+      Diff := D.After - D.Before;
+      Rep.Row([D.Line.Location, D.Line.Routine, D.Line.Inside, IntToStr(D.Before),
+        IntToStr(D.After), IfThen(Diff > 0, '+') + IntToStr(Diff)],
+        STYLES[TChange(IfThen(Diff > 0, Ord(chWorse), Ord(chBetter)))]);
+    end;
+    Rep.EndTable;
+  end;
+
 var
   R, Before, After: TMeasureResult;
   Prof: TProfileResult;
-  ProfLine: THotLine;
   M: TMetric;
   Cells: TArray<string>;
   C: TCompareLine;
@@ -3493,6 +3628,7 @@ begin
           Rep.Row([C.Name, C.Before, C.After, C.Diff, C.Percent], STYLES[C.Change]);
         Rep.EndTable;
         Rep.Paragraph(Tx('Green: decreased. Orange: increased. Changes below 5% are not colored.'));
+        WriteProfileDiff(Before, After);
       end;
       Rep.Heading(Tx('Measurements'), riMeasure, FMeasures.Count);
       Cells := ['#No', Tx('#End time')];
@@ -3509,19 +3645,7 @@ begin
       Rep.EndTable;
       for R in FMeasures do
         if FProfiles.TryGetValue(R.No, Prof) and (Prof.Lines <> nil) then
-        begin
-          Rep.Heading(Format(Tx('Measurement %d: lines that took the most time'), [R.No]), riMeasure);
-          Rep.Paragraph(ProfileNote(R.No, Prof));
-          Rep.BeginTable([Tx('Location'), Tx('Routine'), Tx('Inside'), '=ms', '#%', '#CPU %'],
-            Prof.Data.ActiveMs);
-          for ProfLine in Prof.Lines do
-            Rep.Row([ProfLine.Location, ProfLine.Routine, ProfLine.Inside,
-              IntToStr(ProfLine.Ms),
-              IntToStr(Min(100, ProfLine.Ms * 100 div Max(1, Prof.Data.ActiveMs))),
-              IntToStr(Min(100, ProfLine.CpuMs * 100 div Max(1, ProfLine.Ms)))],
-              rsNormal, ProfLine.Depth);
-          Rep.EndTable;
-        end;
+          WriteProfile(R.No, Prof);
     end;
 
     if Length(FCpuGraph.Samples) > 1 then
@@ -5823,7 +5947,8 @@ var
       AReply.AddPair('main_thread_unreadable', TJSONBool.Create(True));
     if P.Data.Truncated then
       AReply.AddPair('sample_limit_reached', TJSONBool.Create(True));
-    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. A row with an empty file is time spent below its parent with no own line on the stack (drawing, components, drivers); routine then names the library or Delphi source line it was in. Short lines (under 2% of busy_ms, at most 40 ms) are left out. Values are sampled, so approximate. "outside_chain" on a row is the heaviest call chain below that row outside the program''s own code, outermost first. "threads" lists the other threads that used the processor; pass thread=<index> to read the tree of one (only the time it was running is in it). Pass compare_with=<older measurement> to get "changes" instead: per source line, the time including callees in both measurements.');
+    AReply.AddPair('note', 'Tree of the program''s own source lines on the main thread: depth is the call level, ms the wall time with that line on the stack (callees included), cpu_ms the processor time in it; cpu_ms far below ms means the line was waiting (network, disk, another thread). Time spent waiting for messages is idle and not in the tree. A row with an empty file is time spent below its parent with no own line on the stack (drawing, components, drivers); routine then names the library or Delphi source line it was in. Short lines (under 2% of busy_ms, at most 40 ms) are left out. Values are sampled, so approximate.' +
+      ' "outside_chain" on a row is the heaviest call chain below that row outside the program''s own code, outermost first. "threads" lists the other threads that used the processor; pass thread=<index> to read the tree of one (only the time it was running is in it). Pass compare_with=<older measurement> to get "changes" instead: per source line, the time including callees in both measurements.');
     if P.Threads <> nil then
     begin
       Arr := TJSONArray.Create;

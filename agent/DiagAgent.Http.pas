@@ -197,7 +197,7 @@ var
   Written: DWORD;
 begin
   Data := TEncoding.UTF8.GetBytes(S + #10);
-  if not WriteFile(GPipe, Data[0], Length(Data), Written, nil) then
+  if not WriteFile(GPipe, Data[0], DWORD(Length(Data)), Written, nil) then
     ClosePipe;
 end;
 

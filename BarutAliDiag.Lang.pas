@@ -414,6 +414,19 @@ begin
     'İş parçacığı %d%s — %.0n ms çalıştı');
   Add('Difference from measurement %d (main thread)',
     'Ölçüm %d ile fark (ana iş parçacığı)');
+  Add('Call chains outside your own code',
+    'Kendi kodun dışındaki çağrı zincirleri');
+  Add('Each table is the heaviest chain of the time spent below one line outside your own code: the outermost call on top, the place the time went into at the bottom.',
+    'Her tablo, bir satırın altında kendi kodun dışında geçen sürenin en ağır zinciridir: en dıştaki halka üstte, zamanın geçtiği yer altta.');
+  Add('Call', 'Halka');
+  Add('Thread %d', 'İş parçacığı %d');
+  Add('Seen running for %.0n ms, %.0n ms of processor time in all. The time it waited is not in the tree.',
+    '%.0n ms çalışırken görüldü, toplam işlemci %.0n ms. Beklediği süre ağaçta yoktur.');
+  Add('Profile difference', 'Profil farkı');
+  Add('Main thread, busy time %.0n → %.0n ms. Each line is the time including what it calls; differences below 10 ms are left out.',
+    'Ana iş parçacığı, iş süresi %.0n → %.0n ms. Her satır, çağırdıklarıyla birlikte geçen süredir; 10 ms''den küçük farklar yazılmaz.');
+  Add('Below', 'Altında');
+  Add('#Change (ms)', '#Fark (ms)');
   Add('Diff (ms)',
     'Fark (ms)');
   Add('Measurement %d → %d: busy %.0n → %.0n ms. Each row is the time including its callees.',

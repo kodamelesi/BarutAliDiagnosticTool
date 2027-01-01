@@ -577,6 +577,7 @@ var
   Address, Key: UInt64;
   P: TPlace;
   Name, Api: string;
+  C: TClassName;
 begin
   Address := AddressOf(ASample, AIndex);
   Key := Address;
@@ -601,7 +602,14 @@ begin
       Name := '?';
     Api := ApiNameOf(FNow.Modules, Address, ASample.Starts[AIndex], FExact);
     if Api <> '' then
-      Name := Name + '!' + Api;
+      Name := Name + '!' + Api
+    { Kaynak satiri olmayan (hata ayiklama bilgisiz derlenmis) Delphi kodu: yordam
+      bilinmez ama nesnenin sinifi okunabildiyse yazilir. Yordamin sinifi
+      bilinmedigi icin soy denetimi yapilamaz; Windows kitapliklarinda yazilmaz. }
+    else if (AIndex <= High(ASample.Vmts)) and (ASample.Vmts[AIndex] <> 0) and
+      not IsSystemAddress(FNow.Modules, Address) and
+      FClassNames.TryGetValue(ASample.Vmts[AIndex], C) then
+      Name := Format('%s [%s]', [Name, C.Name]);
     Result.Text := Name;
   end;
   FFrames.Add(Key, Result);
