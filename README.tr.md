@@ -119,7 +119,9 @@ Ajan, `TADOConnection` bağlanınca ADO bağlantısına ikinci bir olay dinleyic
 yöneticisi, örneğin FastMM kullanıyorsanız ondan sonra). Bellek sekmesinde bir sınıfı seçip
 **Kim oluşturuyor?** düğmesine basın, işlemi programda yapın, sonra **Oluşturanları göster**e
 basın: izleme başladıktan sonra oluşturulup hâlâ yaşayan nesneler, oluşturuldukları kaynak
-satırına göre listelenir. İzleme kapalıyken birimin ölçülebilir bir maliyeti yoktur.
+satırına göre listelenir. İzleme kapalıyken birimin ölçülebilir bir maliyeti yoktur. FastMM5 ile de
+çalışır; yalnız `FastMM_EnterDebugMode` bu birim yüklendikten sonra çağrılırsa `False` döner ve hata
+ayıklama kipi açılmaz. Kipi bu birimden önce yüklenen bir birimin `initialization` bölümünde açın.
 
 **Yerelde çalışan Node.js API**: `agent/diag-agent.js` dosyasını projeye kopyalayın:
 

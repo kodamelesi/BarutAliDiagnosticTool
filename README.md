@@ -118,7 +118,10 @@ When a `TADOConnection` connects, the agent adds a second event sink to the ADO 
 manager such as FastMM). In the Memory tab select a class and press **Who creates it?**, do
 the operation in the program, then press **Show creators**: the objects created since the
 watch started that are still alive are listed by the source line that created them. While
-no class is watched the unit has no measurable cost.
+no class is watched the unit has no measurable cost. It works with FastMM5 too, with one
+caveat: `FastMM_EnterDebugMode` returns `False` and debug mode stays off when it is called after
+this unit is loaded. Enter debug mode in the `initialization` section of a unit that is loaded
+before this one.
 
 **Node.js API running locally**: copy `agent/diag-agent.js` into the project:
 
