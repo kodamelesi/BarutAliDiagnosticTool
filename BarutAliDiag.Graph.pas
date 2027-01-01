@@ -151,6 +151,29 @@ type
     property OnClick;
   end;
 
+  { Uzun bir is surerken paneli orten bekleme gostergesi: ilerleme halkasi, ortasinda
+    yuzde, altinda baslik ve not. Kendi zamanlayicisiyla canlanir. }
+  TDiagBusy = class(TDiagCanvasControl)
+  strict private
+    FTimer: TComponent;
+    FPercent: Integer;
+    FShown: Single;     // cizilen yuzde; hedefe yumusak yaklasir
+    FTitle, FNote, FPercentFormat: string;
+    procedure Tick(Sender: TObject);
+    procedure SetPercent(AValue: Integer);
+  strict protected
+    procedure Draw(const ACanvas: ISkCanvas; const ADest: TRectF;
+      const AOpacity: Single); override;
+  public
+    constructor Create(AOwner: TComponent); override;
+    { Gosterge gorunurken True; zamanlayiciyi acar, yuzdeyi sifirdan baslatir }
+    procedure SetRunning(AValue: Boolean);
+    property Percent: Integer read FPercent write SetPercent;
+    property Title: string read FTitle write FTitle;
+    property Note: string read FNote write FNote;
+    property PercentFormat: string read FPercentFormat write FPercentFormat; // '%d%%'
+  end;
+
 function Fade(AColor: TAlphaColor; AAlpha: Byte): TAlphaColor;
 { Sigmayan metni '...' ile kisaltir; ACutStart ise bas taraf kesilir }
 function Fit(const AText: string; const AFont: ISkFont; AWidth: Single;
@@ -161,7 +184,7 @@ function LinePaint(AColor: TAlphaColor; AWidth: Single): ISkPaint;
 implementation
 
 uses
-  System.SysUtils, System.Math, Winapi.Windows, BarutAliDiag.Lang;
+  System.SysUtils, System.Math, Winapi.Windows, Vcl.ExtCtrls, BarutAliDiag.Lang;
 
 const
   SAMPLE_STEP = 3;      // ornek basina en az yatay piksel
@@ -348,6 +371,109 @@ begin
   B := R;
   B.Inflate(-0.5, -0.5);
   C.DrawRoundRect(B, 7.5, 7.5, LinePaint(FPalette.Border, 1));
+end;
+
+{ TDiagBusy }
+
+constructor TDiagBusy.Create(AOwner: TComponent);
+begin
+  inherited Create(AOwner);
+  FPercentFormat := '%d%%';
+  FTimer := TTimer.Create(Self);
+  TTimer(FTimer).Enabled := False;
+  TTimer(FTimer).Interval := 33;
+  TTimer(FTimer).OnTimer := Tick;
+end;
+
+procedure TDiagBusy.SetRunning(AValue: Boolean);
+begin
+  if AValue and not TTimer(FTimer).Enabled then
+    FShown := 0;
+  TTimer(FTimer).Enabled := AValue;
+end;
+
+procedure TDiagBusy.SetPercent(AValue: Integer);
+begin
+  FPercent := EnsureRange(AValue, 0, 100);
+end;
+
+procedure TDiagBusy.Tick(Sender: TObject);
+begin
+  FShown := FShown + (FPercent - FShown) * 0.18;
+  Redraw;
+end;
+
+procedure TDiagBusy.Draw(const ACanvas: ISkCanvas; const ADest: TRectF;
+  const AOpacity: Single);
+const
+  C1 = TAlphaColor($FF4C9BF5);
+  C2 = TAlphaColor($FF3CC8C8);
+  RADIUS = 44;
+  WIDTH = 7;
+var
+  Cx, Cy, Phase, Pulse: Single;
+  Oval: TRectF;
+  P: ISkPaint;
+  Card: TRectF;
+  i: Integer;
+begin
+  Cx := ADest.Left + ADest.Width / 2;
+  Cy := ADest.Top + ADest.Height / 2 - 26;
+  Phase := (GetTickCount mod 1600) / 1600;             // 0..1, 1,6 sn'de bir tur
+  Pulse := 0.5 + 0.5 * Sin((GetTickCount mod 2400) / 2400 * 2 * Pi);
+
+  Card := RectF(Cx - 150, Cy - 84, Cx + 150, Cy + 140);
+  if Card.Width > ADest.Width - 16 then
+    Card := RectF(ADest.Left + 8, Card.Top, ADest.Right - 8, Card.Bottom);
+  DrawCard(ACanvas, Card);
+
+  { Nabiz: halkanin arkasinda buyuyup sonen hale }
+  P := TSkPaint.Create(TSkPaintStyle.Fill);
+  P.AntiAlias := True;
+  P.Shader := TSkShader.MakeGradientRadial(PointF(Cx, Cy), RADIUS + 26,
+    [Fade(C1, Round(20 + 50 * Pulse)), Fade(C1, 0)]);
+  ACanvas.DrawCircle(PointF(Cx, Cy), RADIUS + 26, P);
+
+  { Iz }
+  P := TSkPaint.Create(TSkPaintStyle.Stroke);
+  P.AntiAlias := True;
+  P.StrokeWidth := WIDTH;
+  P.Color := FPalette.Grid;
+  ACanvas.DrawCircle(PointF(Cx, Cy), RADIUS, P);
+
+  Oval := RectF(Cx - RADIUS, Cy - RADIUS, Cx + RADIUS, Cy + RADIUS);
+  { Ilerleme: tepeden baslar; gecis rengi dikis yerinde ayni renkle kapanir }
+  if FShown > 0.3 then
+  begin
+    ACanvas.Save;
+    ACanvas.Rotate(-90, Cx, Cy);
+    P := TSkPaint.Create(TSkPaintStyle.Stroke);
+    P.AntiAlias := True;
+    P.StrokeWidth := WIDTH;
+    P.StrokeCap := TSkStrokeCap.Round;
+    P.Shader := TSkShader.MakeGradientSweep(PointF(Cx, Cy), [C1, C2, C1]);
+    ACanvas.DrawArc(Oval, 0, FShown * 3.6, False, P);
+    ACanvas.Restore;
+  end;
+
+  { Donen kuyruk: is surdugunu yuzde degismese de gosterir }
+  Oval.Inflate(11, 11);
+  for i := 0 to 11 do
+  begin
+    P := TSkPaint.Create(TSkPaintStyle.Stroke);
+    P.AntiAlias := True;
+    P.StrokeWidth := 2;
+    P.StrokeCap := TSkStrokeCap.Round;
+    P.Color := Fade(C2, 20 + i * 18);
+    ACanvas.DrawArc(Oval, Phase * 360 - 90 + i * 6, 5, False, P);
+  end;
+
+  TextOut(ACanvas, Format(FPercentFormat, [Round(FShown)]), Cx, Cy + 8,
+    MakeFont(22, True), FPalette.Text, taCenter);
+  TextOut(ACanvas, Fit(FTitle, MakeFont(13, True), Card.Width - 24, False), Cx,
+    Cy + RADIUS + 46, MakeFont(13, True), FPalette.Text, taCenter);
+  TextOut(ACanvas, Fit(FNote, MakeFont(11), Card.Width - 24, False), Cx,
+    Cy + RADIUS + 68, MakeFont(11), FPalette.Dim, taCenter);
 end;
 
 { TDiagGraph }

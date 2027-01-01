@@ -45,6 +45,8 @@ type
     constructor Create(const AFreeze: TFreeze; AEventId: Integer);
     property Freeze: TFreeze read FFreeze;
     property EventId: Integer read FEventId;
+    { Cevrilen adreslerin yuzdesi }
+    function Percent: Integer;
   end;
 
   THotspots = class
@@ -67,6 +69,8 @@ type
     end;
   private
     FPlaces: TDictionary<UInt64, TPlace>;
+    FInLookup: Boolean; // hata ayiklayiciya sorulan adresin yaniti bekleniyor
+    FGaveUp: Boolean;   // hata ayiklayici yanit vermedi; bir daha sorulmaz
     FFiles: TObjectDictionary<string, TStringList>;
     FRtlSource: string;
     function Lookup(const AProcess: IOTAProcess; AAddress: UInt64;
@@ -108,6 +112,10 @@ uses
 
 const
   MAX_LINES = 60;
+  { Hata ayiklayici bir adrese bu kadar surede yanit vermezse cekirdegi takilmistir
+    ("Debug kernel is not responding" penceresi cikar): surec bitene kadar bir daha
+    adres sorulmaz, isler o ana kadar bulunanlarla biter. }
+  SLOW_LOOKUP_MS = 3000;
   MAX_PROFILE_LINES = 200;
   MAX_PROFILE_ADDRESSES = 1500; // adres basina 16 ms: en cok yarim dakika kadar
 
@@ -128,6 +136,13 @@ begin
 end;
 
 { THotJob }
+
+function THotJob.Percent: Integer;
+begin
+  if Length(FTodo) = 0 then
+    Exit(100);
+  Result := Int64(FNext) * 100 div Length(FTodo);
+end;
 
 constructor THotJob.Create(const AFreeze: TFreeze; AEventId: Integer);
 type
@@ -258,16 +273,24 @@ end;
 
 procedure THotspots.Clear;
 begin
+  FGaveUp := False;
   FPlaces.Clear;
   FFiles.Clear;
 end;
 
 function THotspots.Lookup(const AProcess: IOTAProcess; AAddress: UInt64;
   out AFileName: string; out ALine: Integer): Boolean;
+var
+  Tick: UInt64;
 begin
   AFileName := '';
   ALine := 0;
+  if FGaveUp then
+    Exit(False);
+  Tick := GetTickCount64;
   AProcess.SourceLocationFromAddress(TOTAAddress(AAddress), AFileName, ALine);
+  if GetTickCount64 - Tick > SLOW_LOOKUP_MS then
+    FGaveUp := True;
   Result := (AFileName <> '') and (ALine > 0);
 end;
 
@@ -470,6 +493,11 @@ var
   Process: IOTAProcess;
   Limit: UInt64;
 begin
+  { Hata ayiklayici yanit vermeyince IDE kendi uyari penceresini acar; o pencerenin
+    mesaj dongusu zamanlayicimizi yeniden calistirir. Icerideki cagri bitmeden
+    yenisi yapilirsa IDE kilitlenir ve pencereye tiklanamaz. }
+  if FInLookup then
+    Exit(False);
   Result := True;
   if AJob.FNext >= Length(AJob.FTodo) then
     Exit;
@@ -483,13 +511,18 @@ begin
     Exit; // surec o anda bitiyor
   end;
   Limit := GetTickCount64 + UInt64(ABudgetMs);
-  repeat
-    FindPlace(Process, AJob.FFreeze.Samples[AJob.FTodo[AJob.FNext].Key],
-      AJob.FTodo[AJob.FNext].Value);
-    Inc(AJob.FNext);
-    if AJob.FNext >= Length(AJob.FTodo) then
-      Exit;
-  until GetTickCount64 >= Limit;
+  FInLookup := True;
+  try
+    repeat
+      FindPlace(Process, AJob.FFreeze.Samples[AJob.FTodo[AJob.FNext].Key],
+        AJob.FTodo[AJob.FNext].Value);
+      Inc(AJob.FNext);
+      if AJob.FNext >= Length(AJob.FTodo) then
+        Exit;
+    until GetTickCount64 >= Limit;
+  finally
+    FInLookup := False;
+  end;
   Result := False;
 end;
 
@@ -501,6 +534,8 @@ var
   Limit: UInt64;
   P: TPlace;
 begin
+  if FInLookup then
+    Exit(False); // bkz. Resolve
   Result := True;
   if ANext >= Length(AAddresses) then
     Exit;
@@ -518,11 +553,16 @@ begin
     if not FPlaces.ContainsKey(AAddresses[ANext]) then
     begin
       P := Default(TPlace);
+      FInLookup := True;
       try
-        if not Lookup(Process, AAddresses[ANext], P.FileName, P.Line) then
-          P := Default(TPlace);
-      except
-        Exit;
+        try
+          if not Lookup(Process, AAddresses[ANext], P.FileName, P.Line) then
+            P := Default(TPlace);
+        except
+          Exit;
+        end;
+      finally
+        FInLookup := False;
       end;
       P.Own := (P.FileName <> '') and
         not StartsText(FRtlSource, P.FileName) and FileExists(P.FileName);

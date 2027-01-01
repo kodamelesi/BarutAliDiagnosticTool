@@ -393,6 +393,10 @@ begin
   Add('Could not read the program''s memory; the program may have closed.', 'Programın belleği okunamadı; program kapanmış olabilir.');
   Add('(main program)', '(ana program)');
   Add('(outside own code)', '(kendi kodun dışında)');
+  Add('Finding lines…', 'Satırlar bulunuyor…');
+  Add('%d%%', '%%%d');
+  Add('The panel is locked until this finishes; a new measurement cannot start.',
+    'Bitene kadar panel kilitli; yeni ölçüm başlatılamaz.');
   Add('Duration (s)', 'Süre (sn)');
   Add('Memory growth (MB)', 'Bellek artışı (MB)');
   Add('WS growth (MB)', 'WS artışı (MB)');

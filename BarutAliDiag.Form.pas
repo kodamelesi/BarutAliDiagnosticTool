@@ -317,6 +317,7 @@ type
     FCreators: TCreators;        // Name bos: yok
     FHeapDetailSize: TDetailSizes;
     FProfiler: TProfiler;        // olcum surerken calisir
+    FBusyPanel: TDiagBusy;       // profil satirlari bulunurken paneli ortter
     FProfiles: TDictionary<Integer, TProfileResult>; // olcum numarasina gore
     FProfileShown: Integer;      // listede gorunen profilin olcum numarasi; 0: yok
     FProfileSize: TDetailSizes;
@@ -349,6 +350,8 @@ type
     procedure ReportFreezes(AAll: Boolean);
     function FreezeDetail(const AFreeze: TFreeze; out AFacts: TFreezeFacts): string;
     procedure ResolveJobs(AAll: Boolean);
+    function ProfileBusy(out APercent: Integer): Boolean;
+    procedure UpdateBusy;
     procedure SetEventLines(AEventId: Integer; const ALines: THotLines);
     function StallMs(const AFreeze: TFreeze): Integer;
     procedure SetFreezeLimit(AValue: Integer);
@@ -1195,6 +1198,8 @@ begin
     FMemGraph.Palette := Palette;
     FTiles.Palette := Palette;
     FStrip.Palette := Palette;
+  if FBusyPanel <> nil then
+    FBusyPanel.Palette := Palette;
     FLegend.Palette := Palette;
     FTimeline.Palette := Palette;
     FJsonView.Palette := Palette;
@@ -1607,7 +1612,11 @@ begin
 end;
 
 procedure TBarutAliDiagToolForm.StartMeasure;
+var
+  Pct: Integer;
 begin
+  if ProfileBusy(Pct) then
+    Exit; // bkz. UpdateBusy
   if not TakeSample(False) then
     Exit;
   Inc(FMeasureNo);
@@ -1803,6 +1812,7 @@ begin
     end;
   P.Data.Freeze := Default(TFreeze); // ornekler artik yalniz iste durur
   FProfiles.AddOrSetValue(ANo, P);
+  UpdateBusy;
 end;
 
 procedure TBarutAliDiagToolForm.SetProfileLines(ANo: Integer; const ALines: THotLines);
@@ -2092,6 +2102,8 @@ procedure TBarutAliDiagToolForm.CheckCreators;
 begin
   if not FCreatorBusy then
     Exit;
+  if FProfiler <> nil then
+    Exit; // bkz. ResolveJobs
   if not FHotspots.ResolveAddresses(FSampler.Pid, FCreatorAddrs, FCreatorNext, 25) then
     Exit;
   FCreatorBusy := False;
@@ -4386,24 +4398,90 @@ end;
 
 { Bekleyen donmalarin kod satirlarini bulur. AAll: surec bitti; beklemeden,
   o ana kadar cevrilen adreslerle bitirilir }
+function TBarutAliDiagToolForm.ProfileBusy(out APercent: Integer): Boolean;
+var
+  J: THotJob;
+begin
+  APercent := 0;
+  for J in FHotJobs do
+    if J.EventId < 0 then
+    begin
+      APercent := J.Percent;
+      Exit(True);
+    end;
+  Result := False;
+end;
+
+{ Profil satirlari bulunurken hata ayiklayiciya surekli adres sorulur. O sirada
+  yeni olcum baslatmak ("Debug kernel is not responding") IDE'yi kilitleyebiliyor;
+  is bitene kadar panel ortulur ve hicbir seye tiklanamaz. }
+procedure TBarutAliDiagToolForm.UpdateBusy;
+var
+  Busy: Boolean;
+  Pct: Integer;
+begin
+  Busy := ProfileBusy(Pct);
+  if not Busy then
+  begin
+    if (FBusyPanel <> nil) and FBusyPanel.Visible then
+    begin
+      FBusyPanel.Visible := False;
+      FBusyPanel.SetRunning(False);
+      pnlTools.Enabled := True;
+      pcTabs.Enabled := True;
+    end;
+    Exit;
+  end;
+  if FBusyPanel = nil then
+  begin
+    FBusyPanel := TDiagBusy.Create(Self);
+    FBusyPanel.Visible := False;
+    FBusyPanel.Parent := Self;
+    FBusyPanel.Palette := FStrip.Palette;
+    FBusyPanel.Title := Tx('Finding lines…');
+    FBusyPanel.Note := Tx('The panel is locked until this finishes; a new measurement cannot start.');
+    FBusyPanel.PercentFormat := Tx('%d%%');
+  end;
+  FBusyPanel.Percent := Pct;
+  if not FBusyPanel.Visible then
+  begin
+    FBusyPanel.SetBounds(0, 0, ClientWidth, ClientHeight);
+    FBusyPanel.Anchors := [akLeft, akTop, akRight, akBottom];
+    pnlTools.Enabled := False; // klavye kisayollari da gecmesin
+    pcTabs.Enabled := False;
+    FBusyPanel.SetRunning(True);
+    FBusyPanel.Visible := True;
+    FBusyPanel.BringToFront;
+  end;
+end;
+
 procedure TBarutAliDiagToolForm.ResolveJobs(AAll: Boolean);
 var
   J: THotJob;
 begin
+  { Olcum surerken ana is parcacigi saniyede 100 kez durdurulup yigini okunur.
+    Ayni anda hata ayiklayiciya adres sorulursa cekirdek yanit vermez oluyor
+    ("Debug kernel is not responding"): bekleyen isler olcum bitince cevrilir. }
+  if not AAll and (FProfiler <> nil) then
+    Exit;
   while FHotJobs.Count > 0 do
   begin
     J := FHotJobs[0];
     // profilde adres coktur; IDE'yi biraz daha uzun mesgul etmek toplam beklemeyi kisaltir
     if not AAll and not FHotspots.Resolve(FSampler.Pid, J, IfThen(J.EventId < 0, 40, 25)) then
+    begin
+      UpdateBusy; // yuzde ilerler
       Exit;
+    end;
     if J.EventId < 0 then
       SetProfileLines(-J.EventId, FHotspots.Analyze(J.Freeze))
     else
       SetEventLines(J.EventId, FHotspots.Analyze(J.Freeze));
     FHotJobs.Delete(0);
     if not AAll then
-      Exit;
+      Break;
   end;
+  UpdateBusy;
 end;
 
 procedure TBarutAliDiagToolForm.SetEventLines(AEventId: Integer;
@@ -5377,6 +5455,7 @@ var
   procedure Measure;
   var
     Action: string;
+    Pct: Integer;
   begin
     Action := AQuery.GetValue<string>('action', '');
     if not MatchStr(Action, ['start', 'stop']) then
@@ -5384,6 +5463,9 @@ var
     if (Action = 'start') and not FMeasure.Active then
     begin
       NeedProcess;
+      if ProfileBusy(Pct) then
+        raise Exception.CreateFmt('The lines of the last profile are still being resolved (%d%%); ' +
+          'wait until "profile" returns resolving_lines false, then start again', [Pct]);
       btnMarkClick(nil);
     end
     else if (Action = 'stop') and FMeasure.Active then
