@@ -171,7 +171,7 @@ async function handle(message) {
       send({ jsonrpc: '2.0', id, result: {
         protocolVersion: (params && params.protocolVersion) || '2025-06-18',
         capabilities: { tools: {} },
-        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.5.1', icons: SERVER_ICONS },
+        serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: '1.6.0', icons: SERVER_ICONS },
         instructions: 'Reads the Diagnostic Tool panel of the Delphi IDE on this computer. The panel must be open and the program must run under the debugger. Start with diag_status. Lists return summaries; ask for one request, query or event by id to see its content.',
       } });
     } else if (method === 'ping') {
