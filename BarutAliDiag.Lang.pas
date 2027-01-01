@@ -414,7 +414,7 @@ begin
   Add('%d d %d h', '%d gün %d sa');
   Add('%d h %d min', '%d sa %d dk');
   Add('%s, build %d.%s, %s', '%s, derleme %d.%s, %s');
-  Add('CPU, memory, freeze, HTTP and SQL monitor for the process being debugged', 'Debug sureci CPU/bellek izleme paneli');
+  Add('Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling', 'Hata ayıklanan programın tanılama paneli: CPU, bellek, donma, HTTP, SQL, nesne sayımı ve profil');
   Add('Measurement start', 'Ölçüm başlangıcı');
   Add('Measurement end', 'Ölçüm bitişi');
   Add('%s: %s, %d ms, start +%d ms', '%s: %s, %d ms, başlangıç +%d ms');

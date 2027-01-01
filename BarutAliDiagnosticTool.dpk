@@ -22,7 +22,7 @@
 {$WRITEABLECONST OFF}
 {$MINENUMSIZE 1}
 {$IMAGEBASE $400000}
-{$DESCRIPTION 'BarutAli Diagnostic Tool - CPU, memory, freeze, HTTP and SQL monitor for the process being debugged'}
+{$DESCRIPTION 'BarutAli Diagnostic Tool - Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling'}
 {$DESIGNONLY}
 {$IMPLICITBUILD OFF}
 {$R 'DiagToolIcons.res' 'DiagToolIcons.rc'}

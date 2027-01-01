@@ -17,7 +17,7 @@ uses
 
 const
   SPluginTitle = 'BarutAli Diagnostic Tool';
-  SPluginDesc = 'CPU, memory, freeze, HTTP and SQL monitor for the process being debugged';
+  SPluginDesc = 'Diagnostics for the process being debugged: CPU, memory, freezes, HTTP, SQL, object counts and profiling';
 
 var
   GMenuItem: TMenuItem = nil;
