@@ -11,7 +11,13 @@
   - orta havuz (1,25 MB): cift yonlu halka; icinde art arda orta bloklar
   - kucuk blok havuzu: bir orta blogun icinde esit boyda bloklar
   - buyuk blok: dogrudan Windows'tan alinir, kendi halkasi vardir
-  Baska bellek yoneticisi (FastMM5 gibi) kullanan programda havuz bulunamaz. }
+
+  FastMM5 de taninir (duzeni baskadir):
+  - orta blok alani (span, 4 MB'a kadar): 64 baytlik basligi yoneticisini gosterir;
+    icinde art arda orta bloklar, her birinin onunde 8 baytlik baslik
+  - kucuk blok alani: bir orta blogun icinde esit boyda bloklar, 2 baytlik baslik
+  - hata ayiklama kipinde blogun basinda 64 baytlik ek baslik durur
+  Baska bellek yoneticisi kullanan programda havuz bulunamaz. }
 
 interface
 
@@ -90,6 +96,10 @@ type
     TPool = record
       Base: UInt64;
       Next: UInt64;
+      Fast5: Boolean;   // FastMM5'in orta blok alani (span)
+      Size: Cardinal;   // Fast5: alanin boyu
+      Manager: UInt64;  // Fast5: alanin bagli oldugu yonetici
+      Bytes, User: UInt64; // Fast5 buyuk blok (Size = 0): Windows'tan alinan ve istenen boy
     end;
     TRange = record
       First, Last: UInt64;
@@ -127,6 +137,9 @@ type
     function IsString(P: PByte; ASize: Cardinal): Boolean;
     procedure WalkSmallPool(P: PByte; AAddress: UInt64; ASize: Cardinal);
     function WalkPool(const APool: TPool): Boolean;
+    procedure Emit5(AAddress: UInt64; P: PByte; ASize: Cardinal; AFlags: Word);
+    procedure WalkSmallSpan5(P: PByte; AAddress: UInt64; ASize: Cardinal);
+    function WalkSpan5(const APool: TPool): Boolean;
     { Programi acar, havuzlari bulur; False: FError dolu }
     function Prepare: Boolean;
     { Butun havuzlari dolasir; False: FError dolu }
@@ -230,6 +243,15 @@ const
   FLAG_MEDIUM = 2;
   FLAG_SMALL_POOL = 4;                // orta blokta: icinde kucuk bloklar var
   FLAG_LARGE = 4;
+  { FastMM5 }
+  F5_HEADER = 64;       // alan, buyuk blok ve hata ayiklama basliklarinin boyu
+  F5_FREE = 1;
+  F5_DEBUG = 2;
+  F5_SMALL = 4;
+  F5_MEDIUM = 8;
+  F5_LARGE = 16;
+  F5_KINDS = F5_SMALL or F5_MEDIUM or F5_LARGE;
+  F5_MAX_SPAN = 4 * 1024 * 1024;
   VMT_BYTES = 200;
   KIND_NAMES: array[0..HEAP_KINDS - 1] of string =
     ('(string)', '(arrays, records and other blocks)', '(large blocks)');
@@ -456,7 +478,10 @@ var
   IsLarge: Boolean;
   R: TRange;
   P: TPool;
-  Header: array[0..31] of Byte;
+  Header: array[0..F5_HEADER - 1] of Byte;
+  Flags: Word;
+  Fast: TList<TPool>;   // FastMM5 adaylari; moduller bilinince dogrulanir
+  Seen: TDictionary<UInt64, Boolean>;
 
   { Halkadaki komsu bizi gosteriyor; Offset: komsudaki alan }
   function Linked(ANode: UInt64; AOffset: Integer): Boolean;
@@ -470,6 +495,9 @@ begin
   else
     Limit := $FFFF0000;
   A := $10000;
+  Fast := TList<TPool>.Create;
+  Seen := TDictionary<UInt64, Boolean>.Create;
+  try
   while (A < Limit) and not Terminated and
     (VirtualQueryEx(FProcess, Pointer(NativeUInt(A)), Info, SizeOf(Info)) = SizeOf(Info)) do
   begin
@@ -494,13 +522,48 @@ begin
     end;
     if (Info.Type_9 <> MEM_PRIVATE) or (Info.Protect <> PAGE_READWRITE) or
        (Info.AllocationBase <> Info.BaseAddress) or
-       not ReadMem(Base, @Header, 4 * FPtr) then
+       not ReadMem(Base, @Header, SizeOf(Header)) then
       Continue;
     { Iki halkanin dugumu de ayni baslar: onceki, sonraki }
+    P := Default(TPool);
     P.Base := Base;
     P.Next := Ptr(@Header[FPtr]);
     if (P.Next = 0) or (Ptr(@Header[0]) = 0) then
       Continue;
+    { FastMM5: ucuncu alan yoneticidir (programin global degiskeni). Yonetici bir
+      modulun icinde mi, dongu bitince bakilir: moduller henuz tam bilinmiyor.
+      Buyuk blokta basligin son iki bayti turu soyler. Orta blok alaninda ilk
+      blogun basligina guvenilmez: sirayla (sondan basa) doldurulan alanda henuz
+      yazilmamistir. }
+    Flags := PWord(@Header[F5_HEADER - 2])^;
+    P.Manager := Ptr(@Header[2 * FPtr]);
+    BlockSize := Ptr(@Header[3 * FPtr]);
+    User := Ptr(@Header[4 * FPtr]);
+    V := PCardinal(@Header[3 * FPtr])^;
+    if (P.Manager > $10000) and (Flags and (F5_KINDS or F5_FREE) = F5_LARGE) and
+       (BlockSize >= $10000) and (BlockSize and $FFFF = 0) and (User <= BlockSize) then
+    begin
+      P.Fast5 := True;
+      P.Size := 0; // buyuk blok
+      P.Next := Ptr(@Header[0]); // FastMM5'te sira: sonraki, onceki
+      if (User = 0) or (User > Size - F5_HEADER) then
+        User := Size - F5_HEADER;
+      P.Bytes := BlockSize;
+      P.User := User;
+      Fast.Add(P);
+      Continue;
+    end
+    else if (P.Manager > $10000) and (P.Manager and 7 = 0) and (V > F5_HEADER) and
+      (V <= Size) and (V <= F5_MAX_SPAN) and (V and 63 = 0) then
+    begin
+      P.Fast5 := True;
+      P.Size := V;
+      P.Next := Ptr(@Header[0]);
+      Fast.Add(P);
+      // Delphi'nin kendi havuzu da olabilir; asagida ona da bakilir
+      P.Fast5 := False;
+      P.Next := Ptr(@Header[FPtr]);
+    end;
     V := Ptr(@Header[3 * FPtr]); // ilk orta blogun veya buyuk blogun boyu ve bayraklari
     IsLarge := V and (FLAG_LARGE or FLAG_FREE or FLAG_MEDIUM) = FLAG_LARGE;
     BlockSize := V and not UInt64(15);
@@ -524,6 +587,138 @@ begin
       FLarge.Add(R);
       FRingHeads.Add(P.Next);
     end;
+  end;
+  { FastMM5 adaylari: yonetici bir modulun icindeyse ve halkadaki komsu bizi
+    gosteriyorsa gercektir. Yoneticinin kendisi de bellek yoneticisinin
+    degiskenidir; tutan aramasinda taranmaz. }
+  for P in Fast do
+  begin
+    Base := P.Base;
+    if not InImage(P.Manager) or not Linked(P.Next, FPtr) then
+      Continue;
+    if P.Size > 0 then
+      FPools.Add(P)
+    else
+    begin
+      Inc(FLargeBytes, P.Bytes);
+      R.First := Base + F5_HEADER;
+      R.Last := R.First + P.User - 1;
+      FLarge.Add(R);
+    end;
+    if not Seen.ContainsKey(P.Manager) then
+    begin
+      Seen.Add(P.Manager, True);
+      R.First := P.Manager;
+      R.Last := P.Manager + 64;
+      if P.Size > 0 then // orta blok yoneticisi: 1024 bos blok listesi de icinde
+        R.Last := P.Manager + UInt64(64 + 33 * 4 + 1024 * FPtr);
+      FOwn.Add(R);
+    end;
+  end;
+  finally
+    Seen.Free;
+    Fast.Free;
+  end;
+end;
+
+{ FastMM5: dolu bir blok. Hata ayiklama kipinde verinin onunde ek baslik vardir. }
+procedure THeapWalker.Emit5(AAddress: UInt64; P: PByte; ASize: Cardinal; AFlags: Word);
+begin
+  if (AFlags and F5_DEBUG <> 0) and (ASize > 2 * F5_HEADER) then
+    Block(AAddress + F5_HEADER, P + F5_HEADER, ASize - F5_HEADER)
+  else
+    Block(AAddress, P, ASize);
+end;
+
+{ FastMM5: kucuk blok alani. P: alanin basligi (orta blogun verisi). Blok boyu
+  ve sirayla doldurulan kismin siniri alanin yoneticisindedir. }
+procedure THeapWalker.WalkSmallSpan5(P: PByte; AAddress: UInt64; ASize: Cardinal);
+var
+  T: array[0..F5_HEADER - 1] of Byte; // TSmallBlockManager
+  Manager, FeedSpan: UInt64;
+  Size, Offset, Last: Cardinal;
+  Total, Feed: Integer;
+  Flags: Word;
+begin
+  Manager := Ptr(P + 3 * FPtr);
+  Total := PInteger(P + 4 * FPtr)^;
+  if (Total <= 0) or not InImage(Manager) or not ReadMem(Manager, @T, SizeOf(T)) then
+    Exit;
+  if (FTypeLow = 0) or (Manager < FTypeLow) then
+    FTypeLow := Manager;
+  if Manager + 63 > FTypeHigh then
+    FTypeHigh := Manager + 63;
+  if FTarget64 then
+  begin
+    Feed := PInteger(@T[16])^;
+    FeedSpan := Ptr(@T[24]);
+    Size := PWord(@T[60])^;
+  end
+  else
+  begin
+    Feed := PInteger(@T[8])^;
+    FeedSpan := Ptr(@T[16]);
+    Size := PWord(@T[40])^;
+  end;
+  if (Size < 8) or (UInt64(Size) * UInt64(Total) + F5_HEADER > UInt64(ASize) + 8) then
+    Exit;
+  Last := F5_HEADER + Size * Cardinal(Total - 1);
+  Offset := F5_HEADER;
+  { Bu alan sirayla (sondan basa) dolduruluyorsa siniri yoneticide yazar; altindaki
+    bloklar henuz verilmemistir }
+  if (FeedSpan = AAddress) and (Feed > F5_HEADER) then
+    Offset := Feed;
+  while Offset <= Last do
+  begin
+    Flags := PWord(P + Offset - 2)^;
+    // ust bitler blogun alandaki yeridir; yalniz alttaki uc bit bayraktir
+    if Flags and (F5_SMALL or F5_FREE) = F5_SMALL then
+      Emit5(AAddress + Offset, P + Offset, Size, Flags);
+    Inc(Offset, Size);
+  end;
+end;
+
+{ FastMM5: bir orta blok alani. False: program o sirada alani degistiriyordu. }
+function THeapWalker.WalkSpan5(const APool: TPool): Boolean;
+var
+  M: array[0..15] of Byte;
+  P: PByte;
+  First, Offset, Size: Cardinal;
+  Flags: Word;
+begin
+  Result := False;
+  First := F5_HEADER;
+  { Yonetici: halkanin iki ucu, sonra sirayla doldurulan alanin siniri (Int64) ve
+    o alanin adresi }
+  if ReadMem(APool.Manager + UInt64(2 * FPtr), @M, 8 + FPtr) and
+     (Ptr(@M[8]) = APool.Base) and (PInteger(@M[0])^ > F5_HEADER) then
+    First := PInteger(@M[0])^;
+  if (First > APool.Size) or not ReadMem(APool.Base, @FBuffer[0], APool.Size) then
+    Exit;
+  P := @FBuffer[0];
+  { once zincirin sona tam ulastigina bakilir }
+  Offset := First;
+  while Offset < APool.Size do
+  begin
+    Size := Cardinal(PWord(P + Offset - 8)^) shl 6;
+    if (Size = 0) or (PWord(P + Offset - 2)^ and F5_KINDS <> F5_MEDIUM) then
+      Exit;
+    Inc(Offset, Size);
+  end;
+  if Offset <> APool.Size then
+    Exit;
+  Result := True;
+  Offset := First;
+  while Offset < APool.Size do
+  begin
+    Size := Cardinal(PWord(P + Offset - 8)^) shl 6;
+    Flags := PWord(P + Offset - 2)^;
+    if Flags and F5_FREE = 0 then
+      if P[Offset - 3] <> 0 then // icinde kucuk bloklar var
+        WalkSmallSpan5(P + Offset, APool.Base + Offset, Size)
+      else
+        Emit5(APool.Base + Offset, P + Offset, Size, Flags);
+    Inc(Offset, Size);
   end;
 end;
 
@@ -729,6 +924,8 @@ var
   First, Offset, Size: Cardinal;
   H: UInt64;
 begin
+  if APool.Fast5 then
+    Exit(WalkSpan5(APool));
   Result := False;
   if not ReadMem(APool.Base, @FBuffer[0], POOL_SIZE) then
     Exit;
@@ -805,7 +1002,7 @@ begin
       R.Last := V + OWN_WINDOW;
       FOwn.Add(R);
     end;
-  SetLength(FBuffer, POOL_REGION);
+  SetLength(FBuffer, F5_MAX_SPAN);
   Result := True;
 end;
 
@@ -825,7 +1022,7 @@ begin
     for Try_ := 1 to 4 do
     begin
       // doldurulan havuz dolasma sirasinda ilerler; yeri okumadan hemen once bulunur
-      if (Try_ > 1) or (FFeedBase = 0) or (P.Base = FFeedBase) then
+      if not P.Fast5 and ((Try_ > 1) or (FFeedBase = 0) or (P.Base = FFeedBase)) then
         FindFeedPool;
       Ok := WalkPool(P);
       if Ok then

@@ -199,6 +199,14 @@ begin
       if FTicks > 4 then
       begin
         Log('open project ' + BoolToStr((BorlandIDEServices as IOTAActionServices).OpenProject(FExe, True), True));
+{$IFDEF WIN64}
+        // the 64-bit IDE debugs 64-bit programs; the demo opens on Win32
+        if GetActiveProject <> nil then
+        begin
+          GetActiveProject.CurrentPlatform := 'Win64';
+          Log('platform ' + GetActiveProject.CurrentPlatform);
+        end;
+{$ENDIF}
         FState := 2; FTicks := 0;
       end;
     2: // F9

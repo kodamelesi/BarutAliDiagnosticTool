@@ -3,7 +3,7 @@
   memory, creators, measurements, profile and report.
 
   What it does, for each language:
-    1. builds the package (Win32, Debug) and the screenshot driver into a temp folder,
+    1. builds the package (Win64, Debug) and the screenshot driver into a temp folder,
     2. copies your Delphi 13 registry profile to a temporary one (BDSShots) that
        loads only Delphi's own packages, this package and the driver,
     3. starts the IDE on that profile; the driver opens the panel, runs the
@@ -34,7 +34,7 @@ if (-not $Quick) { $Pictures += 'memory', 'creators' }
 $Bds = (Get-ItemProperty 'HKCU:\Software\Embarcadero\BDS\37.0' -ErrorAction SilentlyContinue).RootDir
 if (-not $Bds) { $Bds = 'C:\Program Files (x86)\Embarcadero\Studio\37.0' }
 $Bds = $Bds.TrimEnd('\')
-if (-not (Test-Path "$Bds\bin\bds.exe")) { throw "RAD Studio 13 not found in $Bds" }
+if (-not (Test-Path "$Bds\bin64\bds.exe")) { throw "The 64-bit IDE of RAD Studio 13 was not found in $Bds" }
 $Edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', 'C:\Program Files\Microsoft\Edge\Application\msedge.exe' |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $Edge) { throw 'Microsoft Edge not found; it renders the report picture' }
@@ -55,9 +55,9 @@ try {
     $bat = Join-Path $Work 'build.bat'
     @('@echo off',
       "call `"$Bds\bin\rsvars.bat`"",
-      "msbuild `"$Root\BarutAliDiagnosticTool.dproj`" /t:Build /p:Config=Debug /p:Platform=Win32 /p:DCC_BplOutput=`"$Work`" /p:DCC_DcpOutput=`"$Work`" /p:DCC_DcuOutput=`"$Work`" /nologo /v:m",
+      "msbuild `"$Root\BarutAliDiagnosticTool.dproj`" /t:Build /p:Config=Debug /p:Platform=Win64 /p:DCC_BplOutput=`"$Work`" /p:DCC_DcpOutput=`"$Work`" /p:DCC_DcuOutput=`"$Work`" /nologo /v:m",
       'if errorlevel 1 exit /b 1',
-      "dcc32 -Q -B -NSSystem;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;Winapi;System.Win;Data.Win -U`"$Work`" -NU`"$Work`" -LE`"$Work`" -LN`"$Work`" `"$Here\ShotDriver.dpk`""
+      "dcc64 -Q -B -NSSystem;Xml;Data;Datasnap;Web;Soap;Vcl;Vcl.Imaging;Vcl.Touch;Vcl.Samples;Vcl.Shell;Winapi;System.Win;Data.Win -U`"$Work`" -NU`"$Work`" -LE`"$Work`" -LN`"$Work`" `"$Here\ShotDriver.dpk`""
     ) | Set-Content $bat -Encoding Oem
     & cmd.exe /c "`"$bat`""
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
@@ -81,8 +81,10 @@ try {
             $k = Get-Item "$dst\$key" -ErrorAction SilentlyContinue
             if ($k) { foreach ($n in $k.GetValueNames()) { Remove-ItemProperty -Path "$dst\$key" -Name $n } }
         }
-        New-ItemProperty -Path "$dst\Known Packages" -Name (Join-Path $Work 'BarutAliDiagnosticTool.bpl') -Value 'BarutAli Diagnostic Tool' -Force | Out-Null
-        New-ItemProperty -Path "$dst\Known Packages" -Name (Join-Path $Work 'ShotDriver.bpl') -Value 'Screenshot driver' -Force | Out-Null
+        # the 64-bit IDE: class names in the profile are read on 64-bit programs only
+        if (-not (Test-Path "$dst\Known Packages x64")) { New-Item -Path "$dst\Known Packages x64" -Force | Out-Null }
+        New-ItemProperty -Path "$dst\Known Packages x64" -Name (Join-Path $Work 'BarutAliDiagnosticTool.bpl') -Value 'BarutAli Diagnostic Tool' -Force | Out-Null
+        New-ItemProperty -Path "$dst\Known Packages x64" -Name (Join-Path $Work 'ShotDriver.bpl') -Value 'Screenshot driver' -Force | Out-Null
         # the demo raises exceptions on purpose (404, 500); the debugger must not stop on them
         New-Item -Path "$dst\Debugging\Embarcadero Debuggers" -Force | Out-Null
         Set-ItemProperty -Path "$dst\Debugging\Embarcadero Debuggers" -Name 'Break On Language Exceptions' -Value '0'
@@ -96,7 +98,7 @@ try {
         @("Out=$out", "Exe=$(Join-Path $Here 'OrderDesk.dproj')", "Wait=$Wait") | Set-Content (Join-Path $Work 'driver.cfg') -Encoding Unicode
 
         # --- run
-        $p = Start-Process -FilePath "$Bds\bin\bds.exe" -ArgumentList '-pDelphi', "-r$IdeProfile", '-ns', '-np' -PassThru
+        $p = Start-Process -FilePath "$Bds\bin64\bds.exe" -ArgumentList '-pDelphi', "-r$IdeProfile", '-ns', '-np' -PassThru
         if (-not $p.WaitForExit(($Wait + 290) * 1000)) { throw "The IDE (pid $($p.Id)) did not finish; see $out\driver.log" }
         Remove-Item (Join-Path $Work 'driver.cfg') -Force
         foreach ($n in $Pictures) { if (-not (Test-Path "$out\$n.png")) { Get-Content "$out\driver.log" -ErrorAction SilentlyContinue; throw "$n.png was not taken" } }

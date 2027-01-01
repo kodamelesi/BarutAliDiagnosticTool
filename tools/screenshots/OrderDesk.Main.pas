@@ -22,6 +22,18 @@ type
     Note: string;
   end;
 
+  { The rule is written in the base class and runs for a derived one: the
+    profile shows it as TPriceRule.Apply [TSeasonalRule]. }
+  TPriceRule = class
+  private
+    FRate: Double;
+  public
+    constructor Create(ARate: Double);
+    function Apply(AValue: Double): Double;
+  end;
+
+  TSeasonalRule = class(TPriceRule);
+
   TAsyncCall = class
   public
     Client: TRESTClient;
@@ -54,7 +66,6 @@ type
     procedure LoadDashboard;
     procedure LoadCustomers(const ACity: string);
     procedure LoadPrices;
-    function ComputeTax(AValue: Double): Double;
     procedure ApplyDiscounts;
     procedure RecalculateTotals;
     procedure WaitForExport;
@@ -302,13 +313,19 @@ begin
   end;
 end;
 
-function TMainForm.ComputeTax(AValue: Double): Double;
+constructor TPriceRule.Create(ARate: Double);
+begin
+  inherited Create;
+  FRate := ARate;
+end;
+
+function TPriceRule.Apply(AValue: Double): Double;
 var
   i: Integer;
 begin
   Result := AValue;
   for i := 1 to 40 do
-    Result := Result + Sqrt(Abs(Sin(Result) * i)) * 0.18;
+    Result := Result + Sqrt(Abs(Sin(Result) * i)) * FRate;
 end;
 
 procedure TMainForm.ApplyDiscounts;
@@ -316,12 +333,18 @@ var
   Start: UInt64;
   Sum: Double;
   i: Integer;
+  Rule: TPriceRule;
 begin
   Start := GetTickCount64;
   Sum := 0;
-  while GetTickCount64 - Start < 1450 do
-    for i := 1 to 2000 do
-      Sum := Sum + ComputeTax(i) * 0.97;
+  Rule := TSeasonalRule.Create(0.18);
+  try
+    while GetTickCount64 - Start < 1450 do
+      for i := 1 to 2000 do
+        Sum := Sum + Rule.Apply(i) * 0.97;
+  finally
+    Rule.Free;
+  end;
   FTotal := Sum;
 end;
 
