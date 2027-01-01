@@ -50,8 +50,8 @@ Visual Studio Diagnostic Tools benzeri, RAD Studio 13 için dockable tanılama p
 | **Çizelge**: istekler işlem başına gruplanır; merdiven, sırayla çalıştıklarını gösterir. | **Ölçümler**: bir işlemi iki kez ölçün ve karşılaştırın. |
 | ![Bellek sekmesi: artan bir sınıf seçili, altında nesnelerini tutan sınıflar](docs/screenshots/tr/memory.png) | ![Grafikler şeride katlanmış Bellek sekmesi: izlenen sınıfın yaşayan nesnelerini oluşturan satırlar](docs/screenshots/tr/creators.png) |
 | **Bellek, kim tutuyor**: nesneleri iki kez sayıp hangi sınıfların büyüdüğünü görün, sonra kimin tuttuğunu sorun. | **Bellek, kim oluşturuyor**: hâlâ yaşayan nesneleri oluşturan kod satırları. Burada grafikler dar görünümdeki şeride katlanmış. |
-| ![HTML rapor: özet, bilgisayar bilgileri ve karşılaştırma](docs/screenshots/tr/report.png) | |
-| **HTML rapor**: hepsi paylaşılabilir tek bir dosyada. | |
+| ![HTML rapor: özet, bilgisayar bilgileri ve karşılaştırma](docs/screenshots/tr/report.png) | ![Ölçümler sekmesi: bir ölçümün profili kod satırlarının ağacı olarak, altında seçili satırın çağrı zinciri](docs/screenshots/tr/profile.png) |
+| **HTML rapor**: hepsi paylaşılabilir tek bir dosyada. || **Profil**: donma olmasa da bir ölçümde zamanın hangi satırlarda geçtiği. |
 
 Ekran görüntüleri, yerel bir test API'si ve bellekteki bir SQLite veritabanıyla çalışan küçük bir demo programla alındı.
 
@@ -219,7 +219,7 @@ HKEY_CURRENT_USER\Software\Embarcadero\BDS\37.0\BarutAliDiagTool
 
 Hata bildirimleri, öneriler ve pull request'ler [GitHub](https://github.com/kodamelesi/BarutAliDiagnosticTool) üzerinden kabul edilir. Yeni çeviriler `BarutAliDiag.Lang.pas` dosyasına eklenir.
 
-`docs/screenshots` altındaki ekran görüntülerini `tools/screenshots/update-screenshots.ps1` üretir: paketi derler, Delphi'yi geçici bir profilde küçük bir sürücü paketiyle başlatır, `OrderDesk` demosunu debugger altında çalıştırır ve her sekmenin ve HTML raporun görüntüsünü İngilizce ve Türkçe olarak kaydeder. Kendi Delphi ayarlarınıza dokunmaz. Panelin görünüşünü değiştiren bir değişiklikten sonra çalıştırın ve görüntüleri commit etmeden önce kontrol edin.
+`docs/screenshots` altındaki ekran görüntülerini `tools/screenshots/update-screenshots.ps1` üretir: paketi derler, Delphi'yi geçici bir profilde küçük bir sürücü paketiyle başlatır, `OrderDesk` demosunu debugger altında çalıştırır ve her sekmenin, profilin ve HTML raporun görüntüsünü İngilizce ve Türkçe olarak kaydeder. Kendi Delphi ayarlarınıza dokunmaz. Panelin görünüşünü değiştiren bir değişiklikten sonra çalıştırın ve görüntüleri commit etmeden önce kontrol edin.
 
 ## Lisans
 

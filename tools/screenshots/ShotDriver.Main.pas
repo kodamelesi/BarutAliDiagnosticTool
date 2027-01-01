@@ -342,7 +342,41 @@ begin
               NextAt := Sec + 2;
             end;
           19: begin if not Capture('measurements.png') then Exit; NextAt := Sec + 1; end;
-          20:
+          20: // the profile of the longer measurement alone
+            begin
+              F.lvMeasure.ClearSelection;
+              if F.lvMeasure.Items.Count > 0 then
+              begin
+                F.lvMeasure.Items[0].Selected := True;
+                F.lvMeasure.Items[0].Focused := True;
+              end;
+              NextAt := Sec + 2;
+              FWaitUntil := Sec + 60;
+            end;
+          21: // lines are resolved in the background
+            begin
+              if (F.lvProfile.Items.Count < 2) and (Sec < FWaitUntil) then Exit;
+              Log('profile rows ' + IntToStr(F.lvProfile.Items.Count));
+              F.pnlProfile.Height := MulDiv(330, F.CurrentPPI, 96); // room for the tree
+              // a line below the root, so the call chain under the list has something to show
+              Found := -1;
+              for i := 1 to F.lvProfile.Items.Count - 1 do
+                if Pos('.pas:', F.lvProfile.Items[i].SubItems.Text) > 0 then
+                begin
+                  Found := i;
+                  Break;
+                end;
+              if Found >= 0 then
+              begin
+                F.lvProfile.Items[Found].Selected := True;
+                F.lvProfile.Items[Found].Focused := True;
+              end;
+              if F.lvProfile.Items.Count > 0 then
+                F.lvProfile.Items[0].MakeVisible(False);
+              NextAt := Sec + 3;
+            end;
+          22: begin if not Capture('profile.png') then Exit; NextAt := Sec + 1; end;
+          23:
             begin
               F.SaveReport(FOut + '\report.html');
               Log('report saved');

@@ -1,6 +1,6 @@
 <#
   Refreshes docs\screenshots\<lang>\*.png: overview, backend, sql, timeline,
-  memory, creators, measurements and report.
+  memory, creators, measurements, profile and report.
 
   What it does, for each language:
     1. builds the package (Win32, Debug) and the screenshot driver into a temp folder,
@@ -28,7 +28,7 @@ $Here = $PSScriptRoot
 $Root = (Resolve-Path (Join-Path $Here '..\..')).Path
 $IdeProfile = 'BDSShots'
 $Work = Join-Path $env:TEMP 'barutali-screenshots'
-$Pictures = 'overview', 'backend', 'sql', 'timeline', 'measurements'
+$Pictures = 'overview', 'backend', 'sql', 'timeline', 'measurements', 'profile'
 if (-not $Quick) { $Pictures += 'memory', 'creators' }
 
 $Bds = (Get-ItemProperty 'HKCU:\Software\Embarcadero\BDS\37.0' -ErrorAction SilentlyContinue).RootDir
@@ -97,7 +97,7 @@ try {
 
         # --- run
         $p = Start-Process -FilePath "$Bds\bin\bds.exe" -ArgumentList '-pDelphi', "-r$IdeProfile", '-ns', '-np' -PassThru
-        if (-not $p.WaitForExit(($Wait + 220) * 1000)) { throw "The IDE (pid $($p.Id)) did not finish; see $out\driver.log" }
+        if (-not $p.WaitForExit(($Wait + 290) * 1000)) { throw "The IDE (pid $($p.Id)) did not finish; see $out\driver.log" }
         Remove-Item (Join-Path $Work 'driver.cfg') -Force
         foreach ($n in $Pictures) { if (-not (Test-Path "$out\$n.png")) { Get-Content "$out\driver.log" -ErrorAction SilentlyContinue; throw "$n.png was not taken" } }
 

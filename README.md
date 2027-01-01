@@ -50,8 +50,8 @@ A dockable diagnostics panel for RAD Studio 13, in the spirit of the Visual Stud
 | **Timeline**: requests grouped per action; stairs mean they ran one after another. | **Measurements**: measure an action twice and compare. |
 | ![Memory tab: a growing class selected and the classes that hold its objects listed below](docs/screenshots/en/memory.png) | ![Memory tab with the graphs folded into a strip: the lines that created the living objects of the watched class](docs/screenshots/en/creators.png) |
 | **Memory, who holds it**: count objects twice to see which classes keep growing, then ask who holds them. | **Memory, who creates it**: the lines of your code that created the objects still alive. The graphs are folded into the compact strip here. |
-| ![HTML report: summary, computer details and the comparison](docs/screenshots/en/report.png) | |
-| **HTML report**: everything in one file to share. | |
+| ![HTML report: summary, computer details and the comparison](docs/screenshots/en/report.png) | ![Measurements tab: the profile of one measurement as a tree of code lines, with the call chain of the selected line below](docs/screenshots/en/profile.png) |
+| **HTML report**: everything in one file to share. | **Profile**: where the time of a measurement went, line by line, even without a freeze. |
 
 The screenshots were taken with a small demo program that talks to a local test API and an in-memory SQLite database.
 
